@@ -7,7 +7,7 @@ import { section, prop, note, textInput, numberInput, slider, segmented, toggle,
 import { binder, setter } from "./common.js";
 
 const LEGEND_POSITIONS = ["best", "upper right", "upper left", "lower left", "lower right", "center", "upper center", "lower center"];
-const SIZES = [
+export const SIZES = [
   ["Journal, single column", 3.5, 2.6],
   ["Journal, double column", 7.2, 4.5],
   ["Slide, 16:9", 10, 5.625],
@@ -33,7 +33,7 @@ export function figurePanel() {
     fontHost.replaceChildren(picker.el);
   });
 
-  const legendPos = selectInput(LEGEND_POSITIONS.map((p) => ({ value: p, label: p[0].toUpperCase() + p.slice(1) })), "best", (v) => edit((d) => {
+  const legendPos = selectInput(LEGEND_POSITIONS.map((p) => ({ value: p, label: p === "best" ? "Automatic (clear of data)" : p[0].toUpperCase() + p.slice(1) })), "best", (v) => edit((d) => {
     d.ui.legendPos = v;
     d.legendLoc = null;
   }));
@@ -59,7 +59,7 @@ export function figurePanel() {
     if (v === "fit") d.ui.figureWidth = d.ui.figureHeight = 0;
     else if (!d.ui.figureWidth) [d.ui.figureWidth, d.ui.figureHeight] = [6.4, 4.8];
   }, { force: true }));
-  const dims = prop("Size (in)", h("div", { class: "pair" },
+  const dims = prop("Size (in)", h("div", { class: "pair figureSize" },
     ui("figureWidth", (set) => numberInput({ min: 1, max: 40, step: 0.1, decimals: 2, unit: "w", onCommit: set })),
     ui("figureHeight", (set) => numberInput({ min: 1, max: 40, step: 0.1, decimals: 2, unit: "h", onCommit: set }))));
   const presets = h("div", { class: "chips" }, SIZES.map(([label, w, hh]) => h("button", { class: "chip", "data-tip": `${w} × ${hh} in`, onclick: () => edit((d) => {
@@ -120,3 +120,21 @@ export function figurePanel() {
   );
   return { el, update: (_e, view) => b.update(view.doc.ui, view) };
 }
+
+// "Custom size…" from the size chip: switch to a fixed size if needed and
+// put the cursor in the width field.
+document.addEventListener("show-figure-size", async () => {
+  if (!(app.view.doc.ui.figureWidth > 0)) {
+    await edit((d) => {
+      [d.ui.figureWidth, d.ui.figureHeight] = [6.4, 4.8];
+    }, { force: true });
+  }
+  requestAnimationFrame(() => {
+    const input = /** @type {HTMLInputElement|null} */ (document.querySelector("#inspector .figureSize input"));
+    if (!input) return;
+    input.closest(".section")?.classList.add("open");
+    input.scrollIntoView({ block: "center" });
+    input.focus();
+    input.select();
+  });
+});

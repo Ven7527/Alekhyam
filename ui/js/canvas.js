@@ -12,7 +12,8 @@ import { icon } from "./icons.js";
 import { app, on, edit, call, select, selected, setTool, setRenderHook, byId, hasData, toast } from "./store.js";
 import { menu } from "./overlays.js";
 import { iconButton } from "./controls.js";
-import { run } from "./commands.js";
+import { run, menuItems } from "./commands.js";
+import { SIZES } from "./inspector/figure.js";
 
 const SVGNS = "http://www.w3.org/2000/svg";
 const HANDLE_PX = 8;
@@ -31,7 +32,7 @@ const CURSOR = { n: "ns-resize", s: "ns-resize", e: "ew-resize", w: "ew-resize",
 /** @type {HTMLElement} */ let figure;
 /** @type {SVGSVGElement} */ let overlay;
 /** @type {HTMLElement} */ let readout;
-/** @type {HTMLElement} */ let badge;
+/** @type {HTMLElement} */ let sizeChip;
 /** @type {HTMLElement} */ let warning;
 /** @type {HTMLElement} */ let welcome;
 /** @type {HTMLElement} */ let strip;
@@ -45,6 +46,7 @@ let deferred = false;
 let hoverSeq = 0;
 let lastHover = /** @type {any} */ (null);
 let lastNudge = 0;
+let nudgeKey = "";
 let history = [null];
 let historyAt = 0;
 const toolButtons = {};
@@ -74,11 +76,12 @@ export function buildStage() {
     h("div", { class: "sep" }),
     readout,
     h("div", { class: "sep" }),
+    (sizeChip = h("button", { class: "sizeChip", "data-tip": "Figure size", "data-menu-anchor": "1", onclick: () => sizeMenu() })),
+    h("div", { class: "sep" }),
     iconButton("clipboard", "Copy figure to clipboard", () => run("export.copy"), { keys: "Ctrl+Shift+C" }));
-  badge = h("div", { class: "stageBadge" });
   warning = h("div", { class: "warning hidden" });
   welcome = h("div", { class: "welcome hidden" });
-  stage = h("section", { id: "stage", tabindex: "0" }, page, badge, warning, strip, welcome);
+  stage = h("section", { id: "stage", tabindex: "0" }, page, warning, strip, welcome);
 
   stage.addEventListener("pointerdown", onDown);
   stage.addEventListener("pointermove", onMove);
@@ -108,6 +111,14 @@ export function buildStage() {
 /** Figure size in page pixels (1 in = 100 px, as the engine assumes). */
 export function figureSize() {
   return { widthPx: Math.round(pageSize.w), heightPx: Math.round(pageSize.h) };
+}
+
+/**
+ * The current layout, scale and page box. For the window tests, which turn
+ * figure coordinates into pointer positions; nothing in the app uses it.
+ */
+export function geometry() {
+  return { layout, scale, page: page?.getBoundingClientRect() };
 }
 
 /** Axes width ÷ height in pixels, so new shapes can start visually square. */
@@ -141,7 +152,27 @@ function placePage() {
   });
   page.classList.toggle("transparent", !!app.settings?.exportTransparent);
   const inches = `${(pageSize.w / 100).toFixed(2)} × ${(pageSize.h / 100).toFixed(2)} in`;
-  badge.textContent = fixed ? `${inches} · ${Math.round(scale * 100)}%` : `${inches} · fits window`;
+  setChildren(sizeChip, h("span", {}, inches), h("span", { class: "mode" }, fixed ? `${Math.round(scale * 100)}%` : "fit"));
+}
+
+/** Fit the window, a preset, or a custom size. */
+function sizeMenu() {
+  const ui = app.view.doc.ui;
+  const fixed = ui.figureWidth > 0 && ui.figureHeight > 0;
+  const setSize = (w, hh) => edit((d) => {
+    d.ui.figureWidth = w;
+    d.ui.figureHeight = hh;
+  }, { force: true });
+  menu([
+    { label: "Fit the window", checked: !fixed, onClick: () => setSize(0, 0) },
+    { heading: "Fixed size" },
+    ...SIZES.map(([label, w, hh]) => ({ label: `${label} · ${w} × ${hh} in`, checked: fixed && ui.figureWidth === w && ui.figureHeight === hh, onClick: () => setSize(w, hh) })),
+    { separator: true },
+    { label: "Custom size…", icon: "settings", onClick: () => {
+      select(null);
+      document.dispatchEvent(new CustomEvent("show-figure-size"));
+    } },
+  ], sizeChip.getBoundingClientRect());
 }
 
 /** Render now; overlapping requests collapse into one follow-up. */
@@ -185,7 +216,7 @@ function setWarning(text) {
 function updateWelcome() {
   const show = !hasData();
   welcome.classList.toggle("hidden", !show);
-  for (const el of [page, badge, strip]) el.classList.toggle("hidden", show);
+  for (const el of [page, strip]) el.classList.toggle("hidden", show);
   if (!show) return;
   const recent = (app.settings?.recentFiles || []).slice(0, 6);
   setChildren(
@@ -821,8 +852,12 @@ function onKey(e) {
   const step = e.shiftKey ? 0.05 : 0.01;
   const dx = { ArrowLeft: -step, ArrowRight: step }[e.key] || 0;
   const dy = { ArrowUp: step, ArrowDown: -step }[e.key] || 0;
+  // Presses less than 0.7 s apart on the same element are one undo step;
+  // the burst's key is fixed by its first press so every press shares it.
   const now = performance.now();
-  const coalesce = now - lastNudge < 700 ? `nudge:${sel.kind}:${sel.id}` : `nudge:${now}`;
+  const target = `nudge:${sel.kind}:${sel.id}:`;
+  if (now - lastNudge >= 700 || !nudgeKey.startsWith(target)) nudgeKey = `${target}${now}`;
+  const coalesce = nudgeKey;
   lastNudge = now;
   if (sel.kind === "shape") {
     edit((d) => {
@@ -858,10 +893,7 @@ function contextMenu(e, x, y) {
   if (sel) {
     items.push({ heading: "Selection" });
     if (sel.kind === "shape" || sel.kind === "series") items.push({ label: "Duplicate", icon: "copy", keys: "Ctrl+D", onClick: () => run("edit.duplicate") });
-    if (sel.kind === "shape") {
-      items.push({ label: "Bring to front", icon: "front", keys: "]", onClick: () => run("shape.front") });
-      items.push({ label: "Send to back", icon: "backward", keys: "[", onClick: () => run("shape.back") });
-    }
+    items.push(...menuItems(["layer.front", "layer.forward", "layer.backward", "layer.back"]));
     items.push({ label: "Delete", icon: "trash", keys: "Del", danger: true, onClick: () => run("edit.delete") }, { separator: true });
   }
   items.push(

@@ -1,13 +1,15 @@
 // @ts-check
 // Left column: data files (with their columns) and every layer of the
-// figure, grouped. Selecting a layer opens it in the inspector.
+// figure as one stack, in drawing order: the top row is drawn first (at
+// the back), as the legend reads. Drag a row to restack; selecting one
+// opens it in the inspector.
 
 import { h, setChildren, mathText } from "./dom.js";
 import { icon, KIND_ICON } from "./icons.js";
 import { app, on, edit, select, byId, LISTS, entryName, hasData } from "./store.js";
 import { menu } from "./overlays.js";
-import { iconButton } from "./controls.js";
-import { menuItems, run } from "./commands.js";
+import { iconButton, cssColor } from "./controls.js";
+import { menuItems, run, moveLayer } from "./commands.js";
 
 const KIND_TAG = { numeric: "#", datetime: "t", text: "Aa" };
 const expanded = new Set();
@@ -20,7 +22,7 @@ function glyphFor(kind, e, view) {
   const name = typeof g === "string" ? g : typeof g === "function" ? g(e.kind) : g[e.kind] || g[e.orientation];
   const el = h("span", { class: "glyph", html: icon(name) });
   const color = kind === "series" ? view.swatches[e.id] : kind === "fill" || kind === "refLine" ? e.color : kind === "shape" && e.kind !== "image" ? e.color : null;
-  if (color) el.style.color = color;
+  if (color) el.style.color = cssColor(color);
   return el;
 }
 
@@ -48,7 +50,7 @@ export function buildSidebar() {
       filesSig = fs;
       setChildren(fileList, v.files.map((f) => fileItem(f)));
     }
-    const ls = JSON.stringify([v.doc.series, v.doc.fits, v.doc.comparisons, v.doc.refLines, v.doc.fills, v.doc.annotations, v.doc.shapes, v.swatches, v.fits, v.comparisons, app.selection]);
+    const ls = JSON.stringify([v.layers, v.doc.series, v.doc.fits, v.doc.comparisons, v.doc.refLines, v.doc.fills, v.doc.annotations, v.doc.shapes, v.swatches, v.fits, v.comparisons, app.selection]);
     if (ls !== layersSig) {
       layersSig = ls;
       renderLayers();
@@ -100,27 +102,20 @@ export function buildSidebar() {
   function renderLayers() {
     const v = app.view;
     const d = v.doc;
-    const figure = h("div", { class: `item${app.selection ? "" : " selected"}`, onclick: () => select(null) },
+    const figure = h("div", { class: `item figureItem${app.selection ? "" : " selected"}`, onclick: () => select(null) },
       h("span", { class: "glyph", html: icon("figure") }), h("span", { class: "text" }, "Figure & axes"));
-    const groups = [
-      ["Series", "series", d.series, true],
-      ["Curve fits", "fit", d.fits, false],
-      ["Comparisons", "comparison", d.comparisons, false],
-      ["Lines", "refLine", d.refLines, false],
-      ["Bands", "fill", d.fills, false],
-      ["Text", "annotation", d.annotations, false],
-      ["Shapes & images", "shape", d.shapes, true],
-    ];
-    const blocks = [figure];
-    for (const [title, kind, rows, reorder] of groups) {
-      if (!rows.length) continue;
-      blocks.push(h("div", { class: "group" }, h("div", { class: "groupLabel" }, title), rows.map((e, i) => layerItem(kind, e, i, reorder))));
+    const rows = [];
+    for (const layer of v.layers) {
+      const e = byId(d[LISTS[layer.kind]], layer.id);
+      if (e) rows.push(layerItem(layer.kind, e, rows.length));
     }
+    const blocks = [figure, h("div", { class: "stack" }, rows)];
     if (hasData() && !d.series.length) blocks.push(h("div", { class: "note", style: { padding: "12px 10px" } }, "No series yet — use Add, or the + next to a column."));
+    else if (rows.length > 1) blocks.push(h("div", { class: "stackHint" }, "Lower rows draw in front"));
     setChildren(layerList, blocks);
   }
 
-  function layerItem(kind, e, index, reorder) {
+  function layerItem(kind, e, index) {
     const v = app.view;
     const isSel = app.selection?.kind === kind && app.selection.id === e.id;
     const tools = h("span", { class: "tools" });
@@ -156,16 +151,16 @@ export function buildSidebar() {
         items.push({ label: "Show only this", icon: "eye", onClick: () => edit((d) => d.series.forEach((s) => (s.show = s.id === e.id)), { force: true }) });
         items.push({ label: "Show all series", onClick: () => edit((d) => d.series.forEach((s) => (s.show = true)), { force: true }) });
       }
-      if (kind === "shape") items.push({ label: "Bring to front", icon: "front", onClick: () => run("shape.front") }, { label: "Send to back", icon: "backward", onClick: () => run("shape.back") });
+      items.push({ separator: true }, ...menuItems(["layer.front", "layer.forward", "layer.backward", "layer.back"]));
       items.push({ separator: true }, { label: "Delete", icon: "trash", keys: "Del", danger: true, onClick: () => run("edit.delete") });
       menu(items, { x: ev.clientX, y: ev.clientY });
     });
-    if (reorder) enableReorder(row, kind, index);
+    enableReorder(row, kind, e.id, index);
     return row;
   }
 
-  /** Drag a row up or down within its group to change drawing order. */
-  function enableReorder(row, kind, index) {
+  /** Drag a row up or down the stack to change drawing order. */
+  function enableReorder(row, kind, id, index) {
     row.addEventListener("pointerdown", (e) => {
       if (e.button !== 0 || /** @type {HTMLElement} */ (e.target).closest("button")) return;
       const y0 = e.clientY;
@@ -186,18 +181,15 @@ export function buildSidebar() {
       const up = () => {
         removeEventListener("pointermove", move);
         removeEventListener("pointerup", up);
+        removeEventListener("pointercancel", up);
         siblings().forEach((r) => r.classList.remove("dropBefore", "dropAfter", "dragging"));
         if (!dragging) return;
         const to = target > index ? target - 1 : target;
-        if (to === index) return;
-        edit((d) => {
-          const list = d[LISTS[kind]];
-          const [x] = list.splice(index, 1);
-          list.splice(to, 0, x);
-        }, { force: true });
+        if (to !== index) moveLayer(to, { kind, id });
       };
       addEventListener("pointermove", move);
       addEventListener("pointerup", up);
+      addEventListener("pointercancel", up);
     });
   }
 

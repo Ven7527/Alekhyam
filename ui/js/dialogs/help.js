@@ -44,17 +44,17 @@ const PAGES = [
 <p>Functions: <code>sin cos tan arcsin arccos arctan arctan2 sinh cosh tanh exp log log10 log2 sqrt abs mean floor ceil round minimum maximum power</code>; constants <code>pi</code> and <code>e</code>; <code>**</code> for powers. Column names with spaces, or that clash with a function or keyword, go in backticks — <code>\`flow rate\` / time</code>. The chips insert the right form for you.</p>`],
   ["Layers & inspector", `
 <h2>Layers &amp; the inspector</h2>
-<p>The left column lists every part of the figure, grouped: series, curve fits, comparisons, reference lines, bands, text, and shapes &amp; images.</p>
+<p>The left column lists every part of the figure — series, curve fits, comparisons, reference lines, bands, text, shapes and images — as one stack in drawing order: the top row is drawn first, and lower rows draw in front of it. Series appear in the legend in the same order.</p>
 <ul>
-<li><b>Click</b> a layer to edit it on the right. <b>Drag</b> series or shapes to change drawing order.</li>
+<li><b>Click</b> a layer to edit it on the right. <b>Drag</b> any layer up or down to restack it, or use <b>Order</b> in the inspector, <kbd>]</kbd> / <kbd>[</kbd> (front / back) and <kbd>Ctrl+]</kbd> / <kbd>Ctrl+[</kbd> (one step).</li>
 <li>The eye hides a layer without deleting it; the lock stops a shape from being moved.</li>
 <li>Right-click a layer for duplicate, delete, <b>show only this</b>, and ordering.</li>
 <li>Edits apply as you make them. <kbd>Ctrl+Z</kbd> undoes; a slider drag is one step.</li>
 </ul>
 <h3>Series</h3>
-<p>Pick Y and X from any loaded file (same number of rows), the type (line, scatter, histogram) and the axis (left or right). Style covers colour, line, markers, size, opacity and layer. Optional extras: <b>error bars</b> from a ± column, <b>colour by column</b> (viridis), a centred <b>rolling average</b>, and a <b>row filter</b> such as <code>y &gt; 0 and x &lt; 5</code>, checked as you type.</p>
+<p>Pick Y and X from any loaded file (same number of rows), the type (line, scatter, histogram) and the axis (left or right). Style covers colour, line, markers, size, opacity and drawing order. Optional extras: <b>error bars</b> from a ± column, <b>colour by column</b> (viridis), a centred <b>rolling average</b>, and a <b>row filter</b> such as <code>y &gt; 0 and x &lt; 5</code>, checked as you type.</p>
 <h3>The figure</h3>
-<p>With nothing selected the inspector edits the figure: title and labels (blank = automatic, <code>#none</code> hides, <code>$…$</code> for math), axis ranges, log scales, reversed axes, tick counts, grid, fonts and sizes, legend, aspect, and the <b>figure size</b> — fit the window, or a fixed size in inches with journal presets.</p>`],
+<p>With nothing selected the inspector edits the figure: title and labels (blank = automatic, <code>#none</code> hides, <code>$…$</code> for math), axis ranges, log scales, reversed axes, tick counts, grid, fonts and sizes, legend, aspect, and the <b>figure size</b> — fit the window, or a fixed size in inches with journal presets. The size button in the tool strip under the figure switches between them too.</p>`],
   ["On the figure", `
 <h2>Working on the figure</h2>
 <ul>

@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use super::legend::{self, LegendEntry, LegendHandle};
+use super::legend::{self, LegendEntry, LegendHandle, Obstacles};
 use super::svg::{dashArray, esc, num, Marker, PathBuilder};
 use super::text::{FontBook, FontWeight, RichText, TextExtent, TextStyle};
 use super::ticks;
@@ -1294,6 +1294,54 @@ impl<'a> Renderer<'a> {
         self.push(s.zorder, true, format!("<g{attrs}>{body}</g>"));
     }
 
+    /// Everything already on the axes that a `best` legend should not hide.
+    fn legendObstacles(&self) -> Obstacles {
+        let spec = self.spec;
+        let mut avoid = Obstacles::default();
+        for s in spec.series.iter().filter(|s| s.kind != SeriesKind::Histogram) {
+            let ym = self.yMapFor(s.rightAxis);
+            let step = (s.x.len() / 2000).max(1);
+            let pts: Vec<(f64, f64)> = s
+                .x
+                .iter()
+                .zip(&s.y)
+                .step_by(step)
+                .map(|(&x, &y)| (self.x.toPixel(x), ym.toPixel(y)))
+                .collect();
+            avoid.points.extend(pts.iter().copied().filter(|(x, y)| x.is_finite() && y.is_finite()));
+            if s.kind == SeriesKind::Line {
+                let finite = |p: &(f64, f64)| p.0.is_finite() && p.1.is_finite();
+                avoid.segments.extend(pts.windows(2).filter(|w| finite(&w[0]) && finite(&w[1])).map(|w| (w[0], w[1])));
+            }
+        }
+        let boundsOf = |poly: &[[f64; 2]]| {
+            let xs = poly.iter().map(|p| p[0]);
+            let ys = poly.iter().map(|p| p[1]);
+            Rect {
+                x0: xs.clone().fold(f64::INFINITY, f64::min),
+                x1: xs.fold(f64::NEG_INFINITY, f64::max),
+                y0: ys.clone().fold(f64::INFINITY, f64::min),
+                y1: ys.fold(f64::NEG_INFINITY, f64::max),
+            }
+        };
+        for hit in self.hits.iter().filter(|h| h.kind == "annotation" || h.kind == "metric") {
+            avoid.boxes.push(boundsOf(&hit.poly));
+        }
+        let a = self.axes;
+        for s in &spec.shapes {
+            // Bounding box of the (possibly rotated) shape, in pixels.
+            let (cx, cy) = (a.x0 + (s.x + s.w / 2.0) * a.width(), a.y1 - (s.y + s.h / 2.0) * a.height());
+            let (hw, hh) = (s.w * a.width() / 2.0, s.h * a.height() / 2.0);
+            let (sin, cos) = s.angle.to_radians().sin_cos();
+            let corners: Vec<[f64; 2]> = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)]
+                .iter()
+                .map(|&(dx, dy)| [cx + dx * cos + dy * sin, cy - dx * sin + dy * cos])
+                .collect();
+            avoid.boxes.push(boundsOf(&corners));
+        }
+        avoid
+    }
+
     fn drawLegend(&mut self) {
         let spec = self.spec;
         let mut entries: Vec<LegendEntry> = Vec::new();
@@ -1332,18 +1380,7 @@ impl<'a> Renderer<'a> {
         if entries.is_empty() {
             return;
         }
-        let data: Vec<(f64, f64)> = spec
-            .series
-            .iter()
-            .filter(|s| s.kind != SeriesKind::Histogram)
-            .flat_map(|s| {
-                let ym = self.yMapFor(s.rightAxis);
-                let step = (s.x.len() / 2000).max(1);
-                s.x.iter().zip(&s.y).step_by(step).map(move |(&x, &y)| (x, y, ym)).collect::<Vec<_>>()
-            })
-            .map(|(x, y, ym)| (self.x.toPixel(x), ym.toPixel(y)))
-            .filter(|(x, y)| x.is_finite() && y.is_finite())
-            .collect();
+        let avoid = self.legendObstacles();
         let placed = legend::layout(
             self.fonts,
             &spec.fontFamily,
@@ -1351,7 +1388,7 @@ impl<'a> Renderer<'a> {
             &entries,
             self.axes,
             &spec.legendPos,
-            &data,
+            &avoid,
         );
         let svg = legend::draw(self.fonts, &spec.fontFamily, spec.legendSize, &entries, &placed, spec.legendFrame, INK, |x, y, t, st, ha, va| {
             self.textSvg(x, y, t, st, INK, 1.0, ha, va, 0.0, "")

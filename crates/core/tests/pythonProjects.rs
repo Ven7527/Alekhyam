@@ -14,7 +14,7 @@ use serde_json::Value;
 
 fn fonts() -> FontBook {
     static FONTS: OnceLock<FontBook> = OnceLock::new();
-    FONTS.get_or_init(FontBook::system).clone()
+    FONTS.get_or_init(FontBook::bundled).clone()
 }
 
 fn fixtureDir() -> PathBuf {

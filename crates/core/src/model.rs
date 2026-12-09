@@ -416,7 +416,7 @@ impl Metrics {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ComparisonEntry {
     #[serde(deserialize_with = "lenientI64")]
@@ -424,6 +424,15 @@ pub struct ComparisonEntry {
     pub refData: Option<ColumnSpec>,
     pub cmpData: Option<ColumnSpec>,
     pub metrics: Metrics,
+    /// Stacking of the metric labels; text sits at 4 by default.
+    #[serde(deserialize_with = "lenientF64")]
+    pub zorder: f64,
+}
+
+impl Default for ComparisonEntry {
+    fn default() -> Self {
+        Self { id: 0, refData: None, cmpData: None, metrics: Metrics::default(), zorder: 4.0 }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -443,11 +452,14 @@ pub struct FitEntry {
     pub showEq: bool,
     #[serde(deserialize_with = "lenientOptString")]
     pub color: Option<String>,
+    /// Stacking of the fitted curve; series sit at 3 by default.
+    #[serde(deserialize_with = "lenientF64")]
+    pub zorder: f64,
 }
 
 impl Default for FitEntry {
     fn default() -> Self {
-        Self { id: 0, xData: None, yData: None, model: String::new(), p0: String::new(), overlay: true, showEq: true, color: None }
+        Self { id: 0, xData: None, yData: None, model: String::new(), p0: String::new(), overlay: true, showEq: true, color: None, zorder: 3.0 }
     }
 }
 

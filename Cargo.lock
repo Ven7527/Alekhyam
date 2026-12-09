@@ -23,6 +23,7 @@ version = "0.1.0"
 dependencies = [
  "alekhyam-core",
  "arboard",
+ "base64 0.22.1",
  "cairo-rs",
  "gtk",
  "indexmap 2.14.2",

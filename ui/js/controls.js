@@ -169,7 +169,8 @@ export function slider({ min, max, step = 1, decimals = 0, value, onInput = null
 
 /** One-of-N buttons. Options: [{value, label, icon, tip}]. */
 export function segmented(options, value, onChange) {
-  const el = h("div", { class: "segmented" });
+  const iconsOnly = options.every((o) => o.icon && !o.label);
+  const el = h("div", { class: `segmented${iconsOnly ? " icons" : ""}` });
   const buttons = options.map((o) => {
     const b = h("button", { "data-tip": o.tip, onclick: () => {
       set(o.value);
@@ -207,6 +208,18 @@ export function selectInput(options, value, onChange) {
   return { el, set };
 }
 
+// matplotlib colour names a project may carry that CSS does not know.
+const TAB10 = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf"];
+const MPL_NAMES = {
+  ...Object.fromEntries(["blue", "orange", "green", "red", "purple", "brown", "pink", "gray", "olive", "cyan"].map((n, i) => [`tab:${n}`, TAB10[i]])),
+  "tab:grey": TAB10[7],
+  ...Object.fromEntries(TAB10.map((c, i) => [`C${i}`, c])),
+  b: "#0000ff", g: "#008000", r: "#ff0000", c: "#00bfbf", m: "#bf00bf", y: "#bfbf00", k: "#000000", w: "#ffffff",
+};
+
+/** A colour as CSS can draw it. */
+export const cssColor = (c) => (c ? MPL_NAMES[c.trim()] || c : c);
+
 const SWATCHES = [
   "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf",
   "#0c5da5", "#00b945", "#ff9500", "#ff2c00", "#845b97", "#440154", "#31688e", "#35b779", "#fde725", "#e4572e",
@@ -223,7 +236,7 @@ export function colorInput({ value, onChange, allowAuto = true, autoColor = "#1f
   const text = h("span", { class: "value" });
   const el = h("div", { class: "colorField", tabindex: "0" }, chip, text);
   const show = () => {
-    chip.style.background = current || autoColor;
+    chip.style.background = cssColor(current) || autoColor;
     text.textContent = current || "Automatic";
     text.classList.toggle("dim", !current);
   };

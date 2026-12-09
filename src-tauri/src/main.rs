@@ -27,7 +27,7 @@ macro_rules! withCommands {
     ($builder:expr; $($cmd:path),* $(,)?) => {{
         let builder = $builder;
         #[cfg(feature = "dev-driver")]
-        let builder = builder.invoke_handler(tauri::generate_handler![$($cmd,)* devDriver::devSnapshot, devDriver::devLog]);
+        let builder = builder.invoke_handler(tauri::generate_handler![$($cmd,)* devDriver::devSnapshot, devDriver::devLog, devDriver::devExit]);
         #[cfg(not(feature = "dev-driver"))]
         let builder = builder.invoke_handler(tauri::generate_handler![$($cmd),*]);
         builder
@@ -73,6 +73,8 @@ fn main() {
         });
     withCommands!(builder;
             commands::bootstrap,
+            commands::bundledFonts,
+            commands::fontData,
             commands::getState,
             commands::commitDoc,
             commands::undo,
@@ -86,6 +88,7 @@ fn main() {
             commands::applyPalette,
             commands::addShape,
             commands::duplicateShape,
+            commands::moveLayer,
             commands::importImage,
             commands::addComparison,
             commands::addFit,

@@ -5,13 +5,21 @@
 //!     ALEKHYAM_DRIVE=script.js cargo run -p alekhyam --features dev-driver -- data.csv
 //!
 //! The script runs once the page has loaded and can call the commands
-//! `devSnapshot(path)` and `devLog(message)` via `__TAURI__.core.invoke`.
+//! `devSnapshot(path)`, `devLog(message)` and `devExit(code)` via
+//! `__TAURI__.core.invoke`. The window tests in `src-tauri/tests/window`
+//! are built on these.
 
 use tauri::{AppHandle, Manager};
 
 #[tauri::command]
 pub fn devLog(message: String) {
     eprintln!("[drive] {message}");
+}
+
+/// End the app with an exit status, so a driver script can report failure.
+#[tauri::command]
+pub fn devExit(app: AppHandle, code: i32) {
+    app.exit(code);
 }
 
 #[tauri::command]

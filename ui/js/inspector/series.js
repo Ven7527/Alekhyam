@@ -4,8 +4,8 @@
 import { h } from "../dom.js";
 import { invoke } from "../api.js";
 import { app, columnOptions } from "../store.js";
-import { section, prop, note, textInput, numberInput, slider, segmented, toggle, selectInput, columnPicker, colorInput } from "../controls.js";
-import { binder, setter, patch, MARKERS, LINE_STYLES } from "./common.js";
+import { section, prop, note, textInput, numberInput, slider, segmented, toggle, columnPicker, colorInput } from "../controls.js";
+import { binder, setter, patch, orderRow, MARKERS, LINE_STYLES } from "./common.js";
 
 export function seriesPanel(entry) {
   const b = binder();
@@ -31,7 +31,7 @@ export function seriesPanel(entry) {
 
   const color = field("color", (set) => colorInput({ value: entry.color, autoColor: app.view.swatches[entry.id], onChange: set }));
   const opacity = prop("Opacity", field("alpha", (set) => slider({ min: 0.05, max: 1, step: 0.05, decimals: 2, value: entry.alpha, onCommit: set })));
-  const layer = prop("Layer", field("zorder", (set) => numberInput({ min: 0, max: 20, step: 1, decimals: 1, onCommit: set })), { tip: "Higher layers draw in front" });
+  const layer = orderRow(b, "series");
   const outline = prop("Outline", field("markerEdge", (set) => toggle("", true, set)));
   let style;
   if (kind === "line") {
@@ -39,13 +39,14 @@ export function seriesPanel(entry) {
       prop("Colour", color),
       prop("Line", field("linestyle", (set) => segmented(LINE_STYLES, entry.linestyle, set))),
       prop("Width", field("linewidth", (set) => slider({ min: 0.5, max: 6, step: 0.25, decimals: 2, value: entry.linewidth, onCommit: set }))),
-      prop("Markers", field("marker", (set) => selectInput(MARKERS, entry.marker, set))),
+      prop("Markers", field("marker", (set) => segmented(MARKERS, entry.marker, set))),
       outline, opacity, layer,
     ];
   } else if (kind === "scatter") {
     style = [
       prop("Colour", color),
-      prop("Marker", field("marker", (set) => selectInput(MARKERS.slice(1), entry.marker || "o", set))),
+      // Scatter draws circles when no marker is set; show that choice.
+      prop("Marker", b.bind(segmented(MARKERS.slice(1), entry.marker || "o", setter("marker")), (e) => e.marker || "o")),
       prop("Size", field("scatterSize", (set) => slider({ min: 10, max: 500, step: 5, value: entry.scatterSize, onCommit: set }))),
       outline, opacity, layer,
     ];
