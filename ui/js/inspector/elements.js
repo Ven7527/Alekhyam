@@ -38,7 +38,7 @@ export function refLinePanel(entry) {
 
 export function fillPanel(entry) {
   const b = binder();
-  const { field, opacity, layer } = common(b, entry, "fill");
+  const { field, opacity, layer } = common(b, entry, "band");
   return {
     el: h("div", {},
       section("Extent", [
@@ -57,7 +57,7 @@ export function fillPanel(entry) {
 
 export function textPanel(entry) {
   const b = binder();
-  const { field, layer } = common(b, entry, "annotation");
+  const { field, layer } = common(b, entry, "text");
   const text = textInput({ value: entry.text, placeholder: "Text", onCommit: setter("text") });
   b.on((e) => text.set(e.text));
   text.el.classList.add("focusTarget");
@@ -88,7 +88,7 @@ export function textPanel(entry) {
 
 export function shapePanel(entry) {
   const b = binder();
-  const { field, opacity, layer } = common(b, entry, "shape");
+  const { field, opacity, layer } = common(b, entry, entry.kind);
   const isImage = entry.kind === "image";
   const geo = (key, unit) => field(key, (set) => numberInput({ min: 0, max: 1, step: 0.01, decimals: 4, unit, onCommit: set }));
   const fillOn = toggle("", !!entry.fill, (v) => setter("fill")(v ? "#cfe3ff" : null));

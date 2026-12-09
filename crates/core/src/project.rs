@@ -1,9 +1,13 @@
 //! `.plot` project files and JSON templates.
 //!
 //! A project is one self-contained JSON document: every loaded table as CSV
-//! text, every document row, every image as base64 PNG, and the axis/label
-//! settings. The layout is the one the Python version wrote (`format: 1`), so
-//! files move freely between versions.
+//! text, every image as base64 PNG, and the document itself (format 2:
+//! page, grid, panels with their layers). Format 1 files (the Python app
+//! and the first Rust version) are read and upgraded on open; projects are
+//! always written as format 2.
+//!
+//! Templates keep the flat keys of format 1 (title, xLabel, fontFamily, …),
+//! so templates saved by any version load into any other.
 
 use std::path::Path;
 
@@ -11,10 +15,9 @@ use base64::Engine;
 use serde_json::{json, Map, Value};
 
 use crate::data::{dates, delimited, ColumnData, DataTable};
-use crate::model::{Document, UiSettings};
+use crate::legacy::{LegacyDocument, UiSettings};
+use crate::model::{Document, Layer, FORMAT_VERSION};
 use crate::session::{ImageAsset, Session};
-
-pub const PROJECT_FORMAT: i64 = 1;
 
 impl Session {
     pub fn projectJson(&self) -> Value {
@@ -24,29 +27,30 @@ impl Session {
         }
         // Only images still referenced are embedded (undo keeps the rest
         // alive in memory, but a saved file should not carry dead weight).
-        let referenced: Vec<i64> = self.doc().shapes.iter().filter_map(|s| s.imageId).collect();
+        let referenced: Vec<i64> = self
+            .doc()
+            .layers()
+            .map(|(_, l)| l)
+            .chain(&self.doc().overlay)
+            .filter_map(|l| if let Layer::Image(i) = l { i.imageId } else { None })
+            .collect();
         let mut images = Map::new();
         for (id, asset) in self.images() {
             if referenced.contains(id) {
                 images.insert(id.to_string(), Value::String(asset.base64.as_str().to_owned()));
             }
         }
-        let doc = serde_json::to_value(self.doc()).unwrap_or(Value::Null);
         let mut out = Map::new();
         out.insert("app".into(), json!("alekhyam"));
-        out.insert("format".into(), json!(PROJECT_FORMAT));
+        out.insert("formatVersion".into(), json!(FORMAT_VERSION));
         out.insert("version".into(), json!(crate::VERSION));
         out.insert("files".into(), Value::Object(files));
-        for key in ["series", "refLines", "fills", "annotations", "shapes", "comparisons", "fits"] {
-            out.insert(key.into(), doc.get(key).cloned().unwrap_or(json!([])));
-        }
         out.insert("images".into(), Value::Object(images));
-        out.insert("legendLoc".into(), doc.get("legendLoc").cloned().unwrap_or(Value::Null));
-        let mut ui = serde_json::to_value(&self.doc().ui).unwrap_or(Value::Null);
-        if let Value::Object(m) = &mut ui {
-            m.insert("version".into(), json!(crate::VERSION));
+        if let Ok(Value::Object(doc)) = serde_json::to_value(self.doc()) {
+            for (k, v) in doc {
+                out.entry(k).or_insert(v);
+            }
         }
-        out.insert("ui".into(), ui);
         Value::Object(out)
     }
 
@@ -61,13 +65,17 @@ impl Session {
     }
 
     /// Replace the session with a project's contents. Returns how many
-    /// malformed rows or images had to be skipped.
+    /// malformed layers or images had to be skipped.
     pub fn applyProject(&mut self, project: &Value) -> Result<usize, String> {
         let Value::Object(obj) = project else {
             return Err("Not an Alekhyam project (expected a JSON object)".into());
         };
         if obj.get("app").and_then(Value::as_str).is_some_and(|a| a != "alekhyam") {
             return Err("Not an Alekhyam project".into());
+        }
+        let version = obj.get("formatVersion").and_then(Value::as_u64).unwrap_or(1);
+        if version > u64::from(FORMAT_VERSION) {
+            return Err(format!("This project was saved by a newer version of Alekhyam (format {version}); update to open it."));
         }
         let mut tables = Vec::new();
         if let Some(Value::Object(files)) = obj.get("files") {
@@ -81,7 +89,12 @@ impl Session {
                 tables.push((label.clone(), table));
             }
         }
-        let (doc, mut skipped) = Document::fromValue(project);
+        let (doc, mut skipped) = if version >= 2 {
+            Document::fromValue(project)
+        } else {
+            let (old, skipped) = LegacyDocument::fromValue(project);
+            (old.upgrade(), skipped)
+        };
         let mut images = Vec::new();
         if let Some(Value::Object(map)) = obj.get("images") {
             for (id, b64) in map {
@@ -113,12 +126,11 @@ impl Session {
         Ok(skipped)
     }
 
+    /// The page and active panel's settings, as flat template keys.
     pub fn templateJson(&self) -> Value {
-        let mut ui = serde_json::to_value(&self.doc().ui).unwrap_or(Value::Null);
-        if let Value::Object(m) = &mut ui {
-            m.insert("version".into(), json!(crate::VERSION));
-        }
-        ui
+        let d = self.doc();
+        let p = d.activePanel();
+        serde_json::to_value(UiSettings::join(&d.page, &p.axes, &p.legend)).unwrap_or(Value::Null)
     }
 
     pub fn saveTemplate(&self, path: &Path) -> Result<(), String> {
@@ -131,7 +143,8 @@ impl Session {
         if !value.is_object() {
             return Err("A template must be a JSON object".into());
         }
-        self.setUi(UiSettings::fromValue(value));
+        let (page, axes, legend) = UiSettings::fromValue(value).split(None);
+        self.applySettings(page, axes, legend);
         Ok(())
     }
 

@@ -3,25 +3,25 @@
 // drags, a window resize in the middle of a drag, and undo.
 
 test(async (T) => {
-  const doc = async () => (await T.state()).doc;
-  const hit = (kind, id = null) => T.canvas.geometry().layout.hits.find((h) => h.kind === kind && (id === null || h.id === id));
+  const doc = async () => (await T.state()).doc.panels[0];
+  const hit = (kind, id = null) => T.panel().hits.find((h) => h.kind === kind && (id === null || h.id === id));
   const middle = (h) => [h.poly.reduce((s, p) => s + p[0], 0) / h.poly.length, h.poly.reduce((s, p) => s + p[1], 0) / h.poly.length];
   const start = await doc();
 
   // A 2-pixel wiggle on the legend is a click, not a move.
   const legend = middle(hit("legend"));
   await T.drag(legend, [legend[0] + 2, legend[1]], { steps: 2 });
-  T.equal((await doc()).legendLoc, start.legendLoc, "a tiny drag leaves the legend where it was");
+  T.equal((await doc()).legend.at, start.legend.at, "a tiny drag leaves the legend where it was");
   T.equal((await T.state()).canUndo, false, "and records nothing to undo");
 
   await T.drag(legend, [legend[0] - 80, legend[1] + 40]);
-  const moved = (await doc()).legendLoc;
-  T.check(moved[0] < start.legendLoc[0] - 0.05 && moved[1] < start.legendLoc[1] - 0.05, `a real drag moves the legend (${start.legendLoc} → ${moved})`);
+  const moved = (await doc()).legend.at;
+  T.check(moved[0] < start.legend.at[0] - 0.05 && moved[1] < start.legend.at[1] - 0.05, `a real drag moves the legend (${start.legend.at} → ${moved})`);
 
   // Drag the vertical line from x = 4.5 to x = 6.
   const vline = middle(hit("refline", 3));
   await T.drag(vline, [T.data([6, 0])[0], vline[1]]);
-  const v = (await doc()).refLines.find((l) => l.id === 3);
+  const v = (await doc()).layers.find((l) => l.id === 3);
   T.near(v.position, 6, 0.1, "the vertical line follows the pointer");
   T.equal(T.store.app.selection, { kind: "refLine", id: 3 }, "and is selected");
 
@@ -46,7 +46,7 @@ test(async (T) => {
   T.pointer("pointerup", target);
   await T.settle();
   await T.until(() => T.canvas.geometry().layout.width !== widthBefore, "the deferred redraw at the new size");
-  T.near((await doc()).refLines.find((l) => l.id === 2).position, 2.5, 0.1, "the line lands where it was dropped");
+  T.near((await doc()).layers.find((l) => l.id === 2).position, 2.5, 0.1, "the line lands where it was dropped");
   workspace.style.gridTemplateColumns = "";
   await T.settle();
   await T.until(() => T.canvas.geometry().layout.width === widthBefore, "the redraw after restoring the inspector");
@@ -54,11 +54,11 @@ test(async (T) => {
   // Drag the text label, then undo only that.
   const text = middle(hit("annotation", 6));
   await T.drag(text, [text[0] + 60, text[1] + 20]);
-  const a1 = (await doc()).annotations.find((a) => a.id === 6);
+  const a1 = (await doc()).layers.find((a) => a.id === 6);
   T.check(a1.x > 0.25 && a1.y < 0.85, `the text moved (${a1.x}, ${a1.y})`);
   await T.key("z", { ctrl: true });
   const after = await doc();
-  T.equal(after.annotations.find((a) => a.id === 6), start.annotations.find((a) => a.id === 6), "undo puts the text back");
-  T.near(after.refLines.find((l) => l.id === 2).position, 2.5, 0.1, "and keeps the line where it was dropped");
+  T.equal(after.layers.find((a) => a.id === 6), start.layers.find((a) => a.id === 6), "undo puts the text back");
+  T.near(after.layers.find((l) => l.id === 2).position, 2.5, 0.1, "and keeps the line where it was dropped");
   await T.snap("elements-end");
 });

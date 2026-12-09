@@ -9,7 +9,7 @@
 import { invoke } from "./api.js";
 import { h, clamp, setChildren, isTyping, fromHtml, fileName } from "./dom.js";
 import { icon } from "./icons.js";
-import { app, on, edit, call, select, selected, setTool, setRenderHook, byId, hasData, toast } from "./store.js";
+import { app, on, edit, call, select, selected, setTool, setRenderHook, hasData, toast, activePanel, findLayer } from "./store.js";
 import { menu } from "./overlays.js";
 import { iconButton } from "./controls.js";
 import { run, menuItems } from "./commands.js";
@@ -37,6 +37,8 @@ const CURSOR = { n: "ns-resize", s: "ns-resize", e: "ew-resize", w: "ew-resize",
 /** @type {HTMLElement} */ let welcome;
 /** @type {HTMLElement} */ let strip;
 let layout = /** @type {any} */ (null);
+/** The active panel's layout: axes, scales and hit regions. */
+const P = () => layout?.panels[0];
 let scale = 1;
 let pageSize = { w: 800, h: 600 };
 let drag = /** @type {any} */ (null);
@@ -124,7 +126,7 @@ export function geometry() {
 /** Axes width ÷ height in pixels, so new shapes can start visually square. */
 export function axesAspect() {
   if (!layout) return 1;
-  const a = layout.axes;
+  const a = P().axes;
   return a.y1 > a.y0 ? (a.x1 - a.x0) / (a.y1 - a.y0) : 1;
 }
 
@@ -132,10 +134,10 @@ function placePage() {
   const r = stage.getBoundingClientRect();
   const availW = Math.max(160, r.width - 2 * PAD);
   const availH = Math.max(120, r.height - PAD - PAD_BOTTOM);
-  const ui = app.view?.doc.ui;
-  const fixed = ui && ui.figureWidth > 0 && ui.figureHeight > 0;
+  const pg = app.view?.doc.page;
+  const fixed = pg && pg.width > 0 && pg.height > 0;
   if (fixed) {
-    pageSize = { w: ui.figureWidth * 100, h: ui.figureHeight * 100 };
+    pageSize = { w: pg.width * 100, h: pg.height * 100 };
     scale = Math.min(1, availW / pageSize.w, availH / pageSize.h);
   } else {
     pageSize = { w: Math.floor(availW), h: Math.floor(availH) };
@@ -157,16 +159,16 @@ function placePage() {
 
 /** Fit the window, a preset, or a custom size. */
 function sizeMenu() {
-  const ui = app.view.doc.ui;
-  const fixed = ui.figureWidth > 0 && ui.figureHeight > 0;
+  const pg = app.view.doc.page;
+  const fixed = pg.width > 0 && pg.height > 0;
   const setSize = (w, hh) => edit((d) => {
-    d.ui.figureWidth = w;
-    d.ui.figureHeight = hh;
+    d.page.width = w;
+    d.page.height = hh;
   }, { force: true });
   menu([
     { label: "Fit the window", checked: !fixed, onClick: () => setSize(0, 0) },
     { heading: "Fixed size" },
-    ...SIZES.map(([label, w, hh]) => ({ label: `${label} · ${w} × ${hh} in`, checked: fixed && ui.figureWidth === w && ui.figureHeight === hh, onClick: () => setSize(w, hh) })),
+    ...SIZES.map(([label, w, hh]) => ({ label: `${label} · ${w} × ${hh} in`, checked: fixed && pg.width === w && pg.height === hh, onClick: () => setSize(w, hh) })),
     { separator: true },
     { label: "Custom size…", icon: "settings", onClick: () => {
       select(null);
@@ -244,9 +246,9 @@ function updateWelcome() {
 
 // ── Geometry (page pixels) ───────────────────────────────────────────
 
-const A = () => layout.axes;
-const aw = () => layout.axes.x1 - layout.axes.x0;
-const ah = () => layout.axes.y1 - layout.axes.y0;
+const A = () => P().axes;
+const aw = () => P().axes.x1 - P().axes.x0;
+const ah = () => P().axes.y1 - P().axes.y0;
 const fracToPx = (fx, fy) => [A().x0 + fx * aw(), A().y1 - fy * ah()];
 const pxToFrac = (px, py) => [(px - A().x0) / aw(), (A().y1 - py) / ah()];
 
@@ -278,9 +280,11 @@ function inPoly(x, y, poly) {
   return inside;
 }
 
+const isShape = (l) => l.kind === "shape" || l.kind === "image";
+
+/** Shapes and images of the active panel, in drawing order. */
 function drawnShapes() {
-  return app.view.doc.shapes.map((s, i) => ({ s, i })).filter(({ s }) => s.show)
-    .sort((a, b) => a.s.zorder - b.s.zorder || a.i - b.i).map(({ s }) => s);
+  return activePanel().layers.filter((l) => isShape(l) && l.show);
 }
 
 function handles(s) {
@@ -304,12 +308,12 @@ function shapeContains(s, x, y) {
   const ly = -dx * Math.sin(th) + dy * Math.cos(th);
   const hw = (s.w / 2) * aw();
   const hh = (s.h / 2) * ah();
-  if (s.kind === "ellipse") return (lx / hw) ** 2 + (ly / hh) ** 2 <= 1;
+  if (s.shape === "ellipse") return (lx / hw) ** 2 + (ly / hh) ** 2 <= 1;
   return Math.abs(lx) <= hw && Math.abs(ly) <= hh;
 }
 
 function selectedShape() {
-  return app.selection?.kind === "shape" ? selected() : null;
+  return app.selection && isShape(app.selection) ? selected() : null;
 }
 
 function handleAt(x, y) {
@@ -329,12 +333,12 @@ function shapeAt(x, y) {
 
 function hitAt(x, y) {
   if (!layout) return null;
-  const hits = layout.hits.filter((t) => t.kind !== "legendEntry");
+  const hits = P().hits.filter((t) => t.kind !== "legendEntry");
   for (let i = hits.length - 1; i >= 0; i--) if (inPoly(x, y, hits[i].poly)) return hits[i];
   return null;
 }
 
-const legendEntryAt = (x, y) => layout?.hits.find((t) => t.kind === "legendEntry" && inPoly(x, y, t.poly)) || null;
+const legendEntryAt = (x, y) => P()?.hits.find((t) => t.kind === "legendEntry" && inPoly(x, y, t.poly)) || null;
 
 // ── Overlay: selection, guides, hover ────────────────────────────────
 
@@ -347,8 +351,8 @@ function svg(tag, attrs) {
 function selectionHit() {
   const s = app.selection;
   if (!s || !layout) return null;
-  const kind = { annotation: "annotation", refLine: "refline", comparison: "metric" }[s.kind];
-  return kind ? layout.hits.filter((t) => t.kind === kind && t.id === s.id) : null;
+  const kind = { text: "annotation", refLine: "refline", metric: "metric" }[s.kind];
+  return kind ? P().hits.filter((t) => t.kind === kind && t.id === s.id) : null;
 }
 
 function drawOverlay(extra = []) {
@@ -384,7 +388,7 @@ function snap(xs, ys, excludeId, off) {
   if (off) return { dx: 0, dy: 0, gx: null, gy: null };
   const tx = new Set([0, 0.5, 1]);
   const ty = new Set([0, 0.5, 1]);
-  for (const s of app.view.doc.shapes) {
+  for (const s of activePanel().layers.filter(isShape)) {
     if (s.id === excludeId || s.locked || !s.show) continue;
     [s.x, s.x + s.w / 2, s.x + s.w].forEach((v) => tx.add(v));
     [s.y, s.y + s.h / 2, s.y + s.h].forEach((v) => ty.add(v));
@@ -449,9 +453,9 @@ function hover(x, y) {
 function updateReadout(x, y) {
   if (!inAxes(x, y)) return (readout.textContent = "");
   const f = (v) => (Math.abs(v) >= 1e5 || (Math.abs(v) < 1e-3 && v !== 0) ? v.toExponential(3) : String(Number(v.toPrecision(5))));
-  const xv = fromPx(layout.x, x);
-  const xs = layout.xIsDate ? new Date(xv * 1000).toISOString().replace("T", " ").slice(0, 16) : f(xv);
-  readout.textContent = `x ${xs}   y ${f(fromPx(layout.y, y))}${layout.y2 ? `   y₂ ${f(fromPx(layout.y2, y))}` : ""}`;
+  const xv = fromPx(P().x, x);
+  const xs = P().xIsDate ? new Date(xv * 1000).toISOString().replace("T", " ").slice(0, 16) : f(xv);
+  readout.textContent = `x ${xs}   y ${f(fromPx(P().y, y))}${P().y2 ? `   y₂ ${f(fromPx(P().y2, y))}` : ""}`;
 }
 
 function updateCursor(x, y) {
@@ -498,7 +502,7 @@ function onDown(e) {
   }
   const s = shapeAt(x, y);
   if (s) {
-    select("shape", s.id);
+    select(s.kind, s.id);
     const [fx, fy] = pxToFrac(x, y);
     drag = { shape: true, mode: "move", id: s.id, orig: { ...s }, live: { ...s }, grab: [fx - s.x, fy - s.y], start: [x, y], moved: false };
     drag.group = figure.querySelector(`[data-shape="${s.id}"]`);
@@ -508,8 +512,8 @@ function onDown(e) {
   const t = hitAt(x, y);
   if (t) {
     const entry = t.kind === "legend" ? legendEntryAt(x, y) : null;
-    if (t.kind === "annotation") select("annotation", t.id);
-    else if (t.kind === "metric") select("comparison", t.id);
+    if (t.kind === "annotation") select("text", t.id);
+    else if (t.kind === "metric") select("metric", t.id);
     else if (t.kind === "refline") select("refLine", t.id);
     else if (entry) select("series", entry.id);
     else select(null);
@@ -557,7 +561,7 @@ function onUp(e) {
   if (d.shape) {
     const s = d.live;
     edit((doc) => {
-      const t = byId(doc.shapes, d.id);
+      const t = findLayer(doc, d.id);
       if (!t) return false;
       if (d.mode === "rotate") t.angle = Math.round(s.angle * 100) / 100;
       else Object.assign(t, { x: r4(s.x), y: r4(s.y), w: r4(s.w), h: r4(s.h) });
@@ -581,7 +585,7 @@ function onDoubleClick(e) {
   const entry = legendEntryAt(x, y);
   if (entry) {
     edit((d) => {
-      const s = byId(d.series, entry.id);
+      const s = findLayer(d, entry.id);
       if (!s) return false;
       s.show = !s.show;
     }, { force: true });
@@ -656,11 +660,11 @@ function anchorOf(d) {
   const doc = app.view.doc;
   if (t.kind === "legend") return [Math.min(...t.poly.map((p) => p[0])), Math.max(...t.poly.map((p) => p[1]))];
   if (t.kind === "annotation") {
-    const a = byId(doc.annotations, t.id);
-    return a.coordType === "data" ? [toPx(layout.x, a.x), toPx(layout.y, a.y)] : fracToPx(a.x, a.y);
+    const a = findLayer(doc, t.id);
+    return a.coordType === "data" ? [toPx(P().x, a.x), toPx(P().y, a.y)] : fracToPx(a.x, a.y);
   }
   if (t.kind === "metric") {
-    const s = byId(doc.comparisons, t.id).metrics[t.key].settings;
+    const s = findLayer(doc, t.id).metrics[t.key].settings;
     return fracToPx(s.x, s.y);
   }
   return d.start;
@@ -698,19 +702,19 @@ function commitElement(d) {
   const frac = () => pxToFrac(px, py).map((v) => r4(clamp(v, 0, 1)));
   edit((doc) => {
     if (t.kind === "refline") {
-      const l = byId(doc.refLines, t.id);
+      const l = findLayer(doc, t.id);
       if (!l) return false;
-      const m = l.orientation === "horizontal" ? layout.y : layout.x;
+      const m = l.orientation === "horizontal" ? P().y : P().x;
       l.position = r4(fromPx(m, toPx(m, l.position) + (l.orientation === "horizontal" ? dy : dx)));
     } else if (t.kind === "legend") {
-      doc.legendLoc = frac();
+      activePanel(doc).legend.at = frac();
     } else if (t.kind === "annotation") {
-      const a = byId(doc.annotations, t.id);
+      const a = findLayer(doc, t.id);
       if (!a) return false;
-      if (a.coordType === "data") [a.x, a.y] = [r4(fromPx(layout.x, px)), r4(fromPx(layout.y, py))];
+      if (a.coordType === "data") [a.x, a.y] = [r4(fromPx(P().x, px)), r4(fromPx(P().y, py))];
       else [a.x, a.y] = frac();
     } else if (t.kind === "metric") {
-      const c = byId(doc.comparisons, t.id);
+      const c = findLayer(doc, t.id);
       if (!c) return false;
       [c.metrics[t.key].settings.x, c.metrics[t.key].settings.y] = frac();
     }
@@ -721,7 +725,7 @@ function commitElement(d) {
 
 function limits() {
   const l = (m) => [m.min, m.max];
-  return { xLim: l(layout.x), yLim: l(layout.y), y2Lim: layout.y2 ? l(layout.y2) : null };
+  return { xLim: l(P().x), yLim: l(P().y), y2Lim: P().y2 ? l(P().y2) : null };
 }
 
 let pendingView = null;
@@ -736,9 +740,9 @@ function pan(x, y) {
   const d = drag;
   const [dx, dy] = [x - d.start[0], y - d.start[1]];
   pendingView = {
-    xLim: shift(layout.x, dx, d.view.xLim),
-    yLim: shift(layout.y, dy, d.view.yLim),
-    y2Lim: layout.y2 && d.view.y2Lim ? shift(layout.y2, dy, d.view.y2Lim) : null,
+    xLim: shift(P().x, dx, d.view.xLim),
+    yLim: shift(P().y, dy, d.view.yLim),
+    y2Lim: P().y2 && d.view.y2Lim ? shift(P().y2, dy, d.view.y2Lim) : null,
   };
   applyView(pendingView);
 }
@@ -749,7 +753,7 @@ async function applyView(view) {
   if (viewBusy) return void (viewNext = view);
   viewBusy = true;
   try {
-    await invoke("setView", { view });
+    await invoke("setView", { panel: P().id, view });
     await render();
   } finally {
     viewBusy = false;
@@ -780,9 +784,9 @@ function finishZoom(d, x, y) {
     return m.min > m.max ? [hi, lo] : [lo, hi];
   };
   const view = {
-    xLim: span(layout.x, r.x, r.x + r.width),
-    yLim: span(layout.y, r.y + r.height, r.y),
-    y2Lim: layout.y2 ? span(layout.y2, r.y + r.height, r.y) : null,
+    xLim: span(P().x, r.x, r.x + r.width),
+    yLim: span(P().y, r.y + r.height, r.y),
+    y2Lim: P().y2 ? span(P().y2, r.y + r.height, r.y) : null,
   };
   pushHistory(view);
   applyView(view);
@@ -800,7 +804,7 @@ function onWheel(e) {
     const c = t(fromPx(m, p));
     return [inv(c + (t(m.min) - c) * f), inv(c + (t(m.max) - c) * f)];
   };
-  const view = { xLim: z(layout.x, x), yLim: z(layout.y, y), y2Lim: layout.y2 ? z(layout.y2, y) : null };
+  const view = { xLim: z(P().x, x), yLim: z(P().y, y), y2Lim: P().y2 ? z(P().y2, y) : null };
   pushHistory(view);
   applyView(view);
 }
@@ -859,16 +863,16 @@ function onKey(e) {
   if (now - lastNudge >= 700 || !nudgeKey.startsWith(target)) nudgeKey = `${target}${now}`;
   const coalesce = nudgeKey;
   lastNudge = now;
-  if (sel.kind === "shape") {
+  if (isShape(sel)) {
     edit((d) => {
-      const s = byId(d.shapes, sel.id);
+      const s = findLayer(d, sel.id);
       if (!s || s.locked) return false;
       s.x = r4(clamp(s.x + dx, 0, Math.max(0, 1 - s.w)));
       s.y = r4(clamp(s.y + dy, 0, Math.max(0, 1 - s.h)));
     }, { coalesce, force: true });
-  } else if (sel.kind === "annotation") {
+  } else if (sel.kind === "text") {
     edit((d) => {
-      const a = byId(d.annotations, sel.id);
+      const a = findLayer(d, sel.id);
       if (!a || a.coordType !== "axes") return false;
       a.x = r4(clamp(a.x + dx, 0, 1));
       a.y = r4(clamp(a.y + dy, 0, 1));
@@ -892,7 +896,7 @@ function contextMenu(e, x, y) {
   const items = [];
   if (sel) {
     items.push({ heading: "Selection" });
-    if (sel.kind === "shape" || sel.kind === "series") items.push({ label: "Duplicate", icon: "copy", keys: "Ctrl+D", onClick: () => run("edit.duplicate") });
+    if (isShape(sel) || sel.kind === "series") items.push({ label: "Duplicate", icon: "copy", keys: "Ctrl+D", onClick: () => run("edit.duplicate") });
     items.push(...menuItems(["layer.front", "layer.forward", "layer.backward", "layer.back"]));
     items.push({ label: "Delete", icon: "trash", keys: "Del", danger: true, onClick: () => run("edit.delete") }, { separator: true });
   }
@@ -906,8 +910,8 @@ function contextMenu(e, x, y) {
       { label: "Text", icon: "text", onClick: () => addTextAt(x, y) },
       { label: "Rectangle", icon: "rect", onClick: () => addShapeAt("rect", x, y) },
       { label: "Ellipse", icon: "ellipse", onClick: () => addShapeAt("ellipse", x, y) },
-      { label: "Horizontal line", icon: "hLine", onClick: () => addLineAt("horizontal", fromPx(layout.y, y)) },
-      { label: "Vertical line", icon: "vLine", onClick: () => addLineAt("vertical", fromPx(layout.x, x)) });
+      { label: "Horizontal line", icon: "hLine", onClick: () => addLineAt("horizontal", fromPx(P().y, y)) },
+      { label: "Vertical line", icon: "vLine", onClick: () => addLineAt("vertical", fromPx(P().x, x)) });
   }
   menu(items, anchor);
 }
@@ -915,19 +919,19 @@ function contextMenu(e, x, y) {
 function addTextAt(x, y) {
   const [fx, fy] = pxToFrac(x, y);
   edit((d) => {
-    d.annotations.push({ id: 0, show: true, text: "Text", coordType: "axes", x: r4(fx), y: r4(fy), fontSize: 12, fontWeight: "normal", color: "#000000", rotation: 0, ha: "center", va: "center", zorder: 4 });
+    activePanel(d).layers.push({ kind: "text", id: 0, show: true, text: "Text", coordType: "axes", x: r4(fx), y: r4(fy) });
   }, { force: true }).then(() => {
-    const list = app.view.doc.annotations;
-    select("annotation", list[list.length - 1].id);
+    const list = activePanel().layers.filter((l) => l.kind === "text");
+    select("text", list[list.length - 1].id);
     document.dispatchEvent(new CustomEvent("focus-inspector"));
   });
 }
 
 function addLineAt(orientation, position) {
   edit((d) => {
-    d.refLines.push({ id: 0, show: true, orientation, position: Number(position.toPrecision(4)), color: null, linestyle: "--", linewidth: 1.5, alpha: 0.8, zorder: 2 });
+    activePanel(d).layers.push({ kind: "refLine", id: 0, show: true, orientation, position: Number(position.toPrecision(4)) });
   }, { force: true }).then(() => {
-    const list = app.view.doc.refLines;
+    const list = activePanel().layers.filter((l) => l.kind === "refLine");
     select("refLine", list[list.length - 1].id);
   });
 }

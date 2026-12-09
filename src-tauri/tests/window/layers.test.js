@@ -5,9 +5,10 @@
 test(async (T) => {
   const rows = () => [...document.querySelectorAll(".layerList .stack .item[data-id]")];
   const rowIds = () => rows().map((r) => Number(r.dataset.id));
-  const stackIds = async () => (await T.state()).layers.map((l) => l.id);
+  const stackIds = async () => (await T.layers()).map((l) => l.id);
   const original = await stackIds();
-  const { swatches, doc: { series: seriesBefore } } = await T.state();
+  const { swatches } = await T.state();
+  const seriesBefore = await T.layers("series");
 
   T.equal(rowIds(), original, "the list shows the engine's drawing order");
   T.check(!document.querySelector(".layerList .groupLabel"), "there are no type groups");
@@ -20,7 +21,7 @@ test(async (T) => {
   T.equal(afterDrag, [front, ...original.slice(0, -1)], "the dragged row is now drawn first");
   T.equal(rowIds(), afterDrag, "the list follows");
   const state = await T.state();
-  T.equal(state.doc.series[0].id, front, "the legend order follows the stack");
+  T.equal(state.doc.panels[0].legend.order, [], "the legend follows the stack from now on");
   T.equal(state.swatches, swatches, "no series changed colour");
 
   // Select a row and send it to the front with the keyboard.
@@ -44,6 +45,6 @@ test(async (T) => {
   T.equal(await stackIds(), original, "three undos restore the original stack");
   T.equal(rowIds(), original, "and the list");
   T.equal(T.store.app.selection, { kind: "series", id: pick }, "the selection survives undo");
-  T.equal((await T.state()).doc.series, seriesBefore, "series rows, order and colours are as they were");
+  T.equal(await T.layers("series"), seriesBefore, "series, order and colours are as they were");
   await T.snap("layers-end");
 });

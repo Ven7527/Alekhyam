@@ -22,11 +22,11 @@ use crate::expr;
 use crate::export::{self, ExportFormat};
 use crate::fit::{self, FitResult};
 use crate::format::formatF;
-use crate::layers::{LayerKind, LayerMove, LayerRef};
+use crate::layers::LayerMove;
 use crate::model::*;
 use crate::plot::figure::{
-    self, FigureLayout, FigureSpec, FillSpec, LegendPos, PlotSeries, RefLineSpec, ShapeKind, ShapeSpec,
-    TextSpec, TextTag,
+    self, FigureLayout, FigureSpec, FillSpec, GridSpec, LegendPos, PanelPlace, PanelSpec, PlotSeries, RefLineSpec, ShapeKind,
+    ShapeSpec, TextSpec, TextTag,
 };
 use crate::plot::hover::{self, HoverInfo};
 use crate::plot::svg::Marker;
@@ -34,7 +34,7 @@ use crate::plot::text::FontWeight;
 use crate::plot::{FontBook, RenderOptions};
 use crate::stats::{self, ColumnStats, ComparisonMetrics};
 
-pub const MAX_UNDO: usize = 20;
+pub const MAX_UNDO: usize = 100;
 pub const PREVIEW_ROWS: usize = 1000;
 const COALESCE_WINDOW: Duration = Duration::from_millis(1000);
 pub const EMPTY_MESSAGE: &str = "Open a CSV file to begin";
@@ -109,8 +109,6 @@ pub struct SessionView {
     pub canRedo: bool,
     /// The colour each series row is drawn in (auto colours resolved).
     pub swatches: HashMap<String, String>,
-    /// Every stackable row, back to front, as drawn.
-    pub layers: Vec<LayerRef>,
     pub fits: HashMap<String, FitView>,
     pub comparisons: HashMap<String, Option<ComparisonMetrics>>,
     pub hasView: bool,
@@ -154,7 +152,8 @@ pub struct Session {
     redoStack: Vec<Document>,
     lastCoalesce: Option<(String, Instant)>,
     nextId: i64,
-    view: ViewOverride,
+    /// Pan/zoom per panel id.
+    view: HashMap<i64, ViewOverride>,
     fonts: FontBook,
     lastFigure: Option<(FigureSpec, FigureLayout)>,
     dataVersion: u64,
@@ -181,7 +180,7 @@ impl Session {
             redoStack: Vec::new(),
             lastCoalesce: None,
             nextId: 1,
-            view: ViewOverride::default(),
+            view: HashMap::new(),
             fonts,
             lastFigure: None,
             dataVersion: 0,
@@ -265,15 +264,21 @@ impl Session {
         if doc == self.doc {
             return;
         }
-        let limitsChanged = (&doc.ui.xMin, &doc.ui.xMax, &doc.ui.yMin, &doc.ui.yMax)
-            != (&self.doc.ui.xMin, &self.doc.ui.xMax, &self.doc.ui.yMin, &self.doc.ui.yMax);
+        // Typing new limits ends any pan/zoom of that panel.
+        let limits = |a: &AxesSettings| (a.xMin.clone(), a.xMax.clone(), a.yMin.clone(), a.yMax.clone());
+        let retyped: Vec<i64> = doc
+            .panels
+            .iter()
+            .filter(|p| self.doc.panel(p.id).is_some_and(|old| limits(&old.axes) != limits(&p.axes)))
+            .map(|p| p.id)
+            .collect();
         if undoable {
             self.pushUndo(coalesceKey);
         }
         self.revision += 1;
         self.doc = doc;
-        if limitsChanged {
-            self.view = ViewOverride::default();
+        for id in retyped {
+            self.view.remove(&id);
         }
         self.normalize();
     }
@@ -304,8 +309,13 @@ impl Session {
         true
     }
 
-    /// Give every row a unique positive id (new rows arrive with id 0).
+    /// Keep at least one panel and give every panel and layer a unique
+    /// positive id (new ones arrive with id 0).
     fn normalize(&mut self) {
+        if self.doc.panels.is_empty() {
+            self.doc.panels.push(Panel::default());
+        }
+        self.doc.formatVersion = FORMAT_VERSION;
         self.bumpIds();
         let mut seen = std::collections::HashSet::new();
         let mut next = self.nextId;
@@ -316,14 +326,11 @@ impl Session {
                 next += 1;
             }
         };
-        let d = &mut self.doc;
-        d.series.iter_mut().for_each(|e| fix(&mut e.id));
-        d.refLines.iter_mut().for_each(|e| fix(&mut e.id));
-        d.fills.iter_mut().for_each(|e| fix(&mut e.id));
-        d.annotations.iter_mut().for_each(|e| fix(&mut e.id));
-        d.shapes.iter_mut().for_each(|e| fix(&mut e.id));
-        d.comparisons.iter_mut().for_each(|e| fix(&mut e.id));
-        d.fits.iter_mut().for_each(|e| fix(&mut e.id));
+        for p in &mut self.doc.panels {
+            fix(&mut p.id);
+            p.layers.iter_mut().for_each(|l| fix(l.idMut()));
+        }
+        self.doc.overlay.iter_mut().for_each(|l| fix(l.idMut()));
         self.nextId = next;
     }
 
@@ -364,8 +371,8 @@ impl Session {
             }
         }
         if !report.loaded.is_empty() {
-            self.view = ViewOverride::default();
-            if self.doc.series.is_empty() {
+            self.view.clear();
+            if self.doc.seriesCount() == 0 {
                 self.addSeries();
             }
         }
@@ -409,12 +416,16 @@ impl Session {
         self.tables.clear();
         self.paths.clear();
         self.images.clear();
-        let ui = self.doc.ui.clone();
-        self.doc = Document { ui, legendLoc: self.doc.legendLoc, ..Document::default() };
+        // Layout and settings stay; everything drawn from the data goes.
+        for p in &mut self.doc.panels {
+            p.layers.clear();
+            p.legend.order.clear();
+        }
+        self.doc.overlay.clear();
         self.undoStack.clear();
         self.redoStack.clear();
         self.lastCoalesce = None;
-        self.view = ViewOverride::default();
+        self.view.clear();
         self.lastFigure = None;
         self.dataChanged();
         // Nothing left to save.
@@ -465,7 +476,7 @@ impl Session {
         let cols: Vec<&str> = table.columns().iter().map(|c| c.name.as_str()).collect();
         let numeric = table.numericColumnNames();
         let x = cols.first()?.to_string();
-        let used: Vec<&str> = self.doc.series.iter().filter_map(|e| e.yData.as_ref().map(|(_, c)| c.as_str())).collect();
+        let used: Vec<&str> = self.doc.activePanel().series().filter_map(|e| e.yData.as_ref().map(|(_, c)| c.as_str())).collect();
         let y = numeric
             .iter()
             .find(|c| **c != x && !used.contains(&c.as_str()))
@@ -478,7 +489,7 @@ impl Session {
     pub fn addSeries(&mut self) -> Option<i64> {
         let (x, y) = self.defaultSeriesColumns()?;
         let id = self.allocateId();
-        self.edit(|d| d.series.push(SeriesEntry { id, xData: Some(x), yData: Some(y), ..SeriesEntry::default() }));
+        self.edit(|d| d.activePanelMut().layers.push(Layer::Series(SeriesLayer { id, xData: Some(x), yData: Some(y), ..SeriesLayer::default() })));
         Some(id)
     }
 
@@ -490,7 +501,7 @@ impl Session {
             return Err("No numeric columns found".into());
         }
         let x = table.columns()[0].name.clone();
-        let existing: Vec<String> = self.doc.series.iter().filter_map(|e| e.yData.as_ref().map(|(_, c)| c.clone())).collect();
+        let existing: Vec<String> = self.doc.activePanel().series().filter_map(|e| e.yData.as_ref().map(|(_, c)| c.clone())).collect();
         let toAdd: Vec<String> = numeric.into_iter().filter(|c| *c != x && !existing.contains(c)).collect();
         if toAdd.is_empty() {
             return Err("All numeric columns are already plotted".into());
@@ -500,25 +511,28 @@ impl Session {
         let n = toAdd.len();
         self.edit(|d| {
             for (col, id) in toAdd.into_iter().zip(ids) {
-                d.series.push(SeriesEntry {
+                d.activePanelMut().layers.push(Layer::Series(SeriesLayer {
                     id,
                     xData: Some((label.clone(), x.clone())),
                     yData: Some((label.clone(), col)),
-                    ..SeriesEntry::default()
-                });
+                    ..SeriesLayer::default()
+                }));
             }
         });
         Ok(n)
     }
 
+    /// Colour every series from a palette, panel by panel.
     pub fn applyPalette(&mut self, name: &str) {
-        if self.doc.series.is_empty() {
+        if self.doc.seriesCount() == 0 {
             return;
         }
-        let colors = color::paletteColors(name, self.doc.series.len());
         self.edit(|d| {
-            for (e, c) in d.series.iter_mut().zip(colors) {
-                e.color = Some(c);
+            for p in &mut d.panels {
+                let colors = color::paletteColors(name, p.series().count());
+                for (e, c) in p.seriesMut().zip(colors) {
+                    e.color = Some(c);
+                }
             }
         });
     }
@@ -530,7 +544,7 @@ impl Session {
 
     /// Aligned x/y (and error/colour) values for a series, or None when its
     /// columns are missing, non-numeric, or from files of different length.
-    pub fn seriesData(&self, entry: &SeriesEntry) -> Option<SeriesData> {
+    pub fn seriesData(&self, entry: &SeriesLayer) -> Option<SeriesData> {
         let (xt, xc) = self.column(entry.xData.as_ref()?)?;
         let (yt, yc) = self.column(entry.yData.as_ref()?)?;
         if xt.nRows() != yt.nRows() {
@@ -579,24 +593,19 @@ impl Session {
 
     // ── Shapes & images ──────────────────────────────────────────────
 
-    fn newShape(&mut self, kind: &str, axesAspect: f64) -> ShapeEntry {
-        let n = self.doc.shapes.len() as f64;
+    /// Where a new shape or image goes: a little offset from the last one
+    /// so they do not stack invisibly. (x, y, w, h) in axes fractions.
+    fn newShapeBox(&self, image: bool, axesAspect: f64) -> (f64, f64, f64, f64) {
+        let p = self.doc.activePanel();
+        let n = (p.shapes().count() + p.images().count()) as f64;
         let off = (0.03 * n).min(0.2);
         let w = 0.2;
         // A visual square: equal pixels, so scale the height by the plot
         // area's aspect ratio.
         let aspect = if axesAspect.is_finite() && axesAspect > 0.0 { axesAspect } else { 1.0 };
-        let h = if kind == "image" { 0.2 } else { round4(w * aspect).min(0.85) };
+        let h = if image { 0.2 } else { round4(w * aspect).min(0.85) };
         let (cx, cy) = (0.42 + off * 0.5, 0.55 - off * 0.5);
-        ShapeEntry {
-            id: self.allocateId(),
-            kind: kind.to_owned(),
-            x: round4(cx - w / 2.0),
-            y: round4(cy - h / 2.0),
-            w,
-            h,
-            ..ShapeEntry::default()
-        }
+        (round4(cx - w / 2.0), round4(cy - h / 2.0), w, h)
     }
 
     pub fn addShape(&mut self, kind: &str, axesAspect: f64, at: Option<(f64, f64)>) -> Result<i64, String> {
@@ -606,13 +615,14 @@ impl Session {
         if ShapeKind::parse(kind).is_none() || kind == "image" {
             return Err(format!("Unknown shape '{kind}'"));
         }
-        let mut entry = self.newShape(kind, axesAspect);
+        let (mut x, mut y, w, h) = self.newShapeBox(false, axesAspect);
         if let Some((fx, fy)) = at {
-            entry.x = round4((fx - entry.w / 2.0).clamp(0.0, (1.0 - entry.w).max(0.0)));
-            entry.y = round4((fy - entry.h / 2.0).clamp(0.0, (1.0 - entry.h).max(0.0)));
+            x = round4((fx - w / 2.0).clamp(0.0, (1.0 - w).max(0.0)));
+            y = round4((fy - h / 2.0).clamp(0.0, (1.0 - h).max(0.0)));
         }
-        let id = entry.id;
-        self.edit(|d| d.shapes.push(entry));
+        let id = self.allocateId();
+        let shape = ShapeLayer { id, shape: kind.to_owned(), x, y, w, h, ..ShapeLayer::default() };
+        self.edit(|d| d.activePanelMut().layers.push(Layer::Shape(shape)));
         Ok(id)
     }
 
@@ -621,64 +631,67 @@ impl Session {
             return Err("Plot some data before adding an image".into());
         }
         let asset = ImageAsset::fromBytes(bytes)?;
-        let mut entry = self.newShape("image", axesAspect);
+        let (x, y, mut w, mut h) = self.newShapeBox(true, axesAspect);
         if asset.width > 0 && asset.height > 0 {
             let aspect = if axesAspect.is_finite() && axesAspect > 0.0 { axesAspect } else { 1.0 };
-            entry.w = 0.3;
-            entry.h = round4((0.3 * f64::from(asset.height) / f64::from(asset.width) * aspect).min(0.85));
+            w = 0.3;
+            h = round4((0.3 * f64::from(asset.height) / f64::from(asset.width) * aspect).min(0.85));
         }
-        entry.imageId = Some(entry.id);
-        entry.path = path.map(|p| p.display().to_string());
-        entry.color = None;
-        self.images.insert(entry.id, asset);
-        let id = entry.id;
-        self.edit(|d| d.shapes.push(entry));
+        let id = self.allocateId();
+        self.images.insert(id, asset);
+        let image = ImageLayer { id, x, y, w, h, imageId: Some(id), path: path.map(|p| p.display().to_string()), ..ImageLayer::default() };
+        self.edit(|d| d.activePanelMut().layers.push(Layer::Image(image)));
         Ok(id)
     }
 
+    /// Copy a shape or image just in front of the original, nudged so it
+    /// shows. An image copy gets its own copy of the picture.
     pub fn duplicateShape(&mut self, id: i64) -> Option<i64> {
-        let pos = self.doc.shapes.iter().position(|s| s.id == id)?;
-        let mut copy = self.doc.shapes[pos].clone();
-        copy.id = self.allocateId();
-        copy.x = round4((copy.x + 0.03).min((1.0 - copy.w).max(0.0)));
-        copy.y = round4((copy.y - 0.03).max(0.0));
-        copy.locked = false;
-        if copy.kind == "image" {
-            if let Some(asset) = copy.imageId.and_then(|i| self.images.get(&i)).cloned() {
-                self.images.insert(copy.id, asset);
+        let (pi, li) = self.doc.locate(id)?;
+        let mut copy = self.doc.panels[pi].layers[li].clone();
+        let newId = self.allocateId();
+        let nudge = |x: &mut f64, y: &mut f64, w: f64| {
+            *x = round4((*x + 0.03).min((1.0 - w).max(0.0)));
+            *y = round4((*y - 0.03).max(0.0));
+        };
+        match &mut copy {
+            Layer::Shape(s) => {
+                s.id = newId;
+                s.locked = false;
+                nudge(&mut s.x, &mut s.y, s.w);
             }
-            copy.imageId = Some(copy.id);
+            Layer::Image(i) => {
+                i.id = newId;
+                i.locked = false;
+                nudge(&mut i.x, &mut i.y, i.w);
+                if let Some(asset) = i.imageId.and_then(|k| self.images.get(&k)).cloned() {
+                    self.images.insert(newId, asset);
+                }
+                i.imageId = Some(newId);
+            }
+            _ => return None,
         }
-        let newId = copy.id;
-        self.edit(|d| d.shapes.insert(pos + 1, copy));
+        self.edit(|d| d.panels[pi].layers.insert(li + 1, copy));
         Some(newId)
     }
 
-    /// Restack a layer as one undoable step. When a series moves, the series
-    /// list is re-sorted to match the stack so the legend reads in drawing
-    /// order; series on automatic colours whose cycle slot would change are
-    /// pinned to the colour they had, so restacking never recolours.
-    pub fn moveLayer(&mut self, layer: LayerRef, to: LayerMove) -> bool {
+    /// Restack a layer as one undoable step. When a series moves, the
+    /// legend follows the new stack (any order kept from an old file is
+    /// dropped), and series on automatic colours whose cycle slot changes
+    /// are pinned to the colour they had, so restacking never recolours.
+    pub fn moveLayer(&mut self, id: i64, to: LayerMove) -> bool {
         let mut doc = self.doc.clone();
-        if !doc.moveLayer(layer, to) {
+        if !doc.moveLayer(id, to) {
             return false;
         }
-        if layer.kind == LayerKind::Series {
+        if matches!(doc.layer(id), Some(Layer::Series(_) | Layer::Fit(_))) {
             let before = self.swatches();
-            let plotted: Vec<i64> = self.plottedSeries().0.iter().filter_map(|s| s.id).collect();
-            let stack = doc.layerOrder();
-            let rank = |id: i64| stack.iter().position(|r| r.kind == LayerKind::Series && r.id == id);
-            doc.series.sort_by_key(|e| rank(e.id));
-            let mut slot = 0;
-            for (row, e) in doc.series.iter_mut().enumerate() {
-                let index = if plotted.contains(&e.id) {
-                    slot += 1;
-                    slot - 1
-                } else {
-                    row
-                };
+            let (pi, _) = doc.locate(id).unwrap_or((0, 0));
+            doc.panels[pi].legend.order.clear();
+            let after = Self::autoColours(&doc.panels[pi], |e| self.seriesData(e).is_some());
+            for e in doc.panels[pi].seriesMut() {
                 let was = before.get(&e.id.to_string());
-                if e.color.is_none() && was.is_some_and(|c| *c != cycleColor(index).hex()) {
+                if e.color.is_none() && was.is_some() && after.get(&e.id) != was {
                     e.color = was.cloned();
                 }
             }
@@ -697,15 +710,15 @@ impl Session {
         if !self.hasData() {
             return None;
         }
-        let slot = self.doc.comparisons.len() * METRIC_KEYS.len();
+        let slot = self.doc.activePanel().metrics().count() * METRIC_KEYS.len();
         let id = self.allocateId();
         let cfg = |i: usize| MetricConfig { add: false, settings: MetricSettings::forSlot(slot + i) };
-        let entry = ComparisonEntry { id, metrics: Metrics { RMSD: cfg(0), MAE: cfg(1), MSE: cfg(2) }, ..ComparisonEntry::default() };
-        self.edit(|d| d.comparisons.push(entry));
+        let entry = MetricLayer { id, metrics: Metrics { RMSD: cfg(0), MAE: cfg(1), MSE: cfg(2) }, ..MetricLayer::default() };
+        self.edit(|d| d.activePanelMut().layers.push(Layer::Metric(entry)));
         Some(id)
     }
 
-    pub fn computeComparison(&self, entry: &ComparisonEntry) -> Option<ComparisonMetrics> {
+    pub fn computeComparison(&self, entry: &MetricLayer) -> Option<ComparisonMetrics> {
         let (rt, rc) = self.column(entry.refData.as_ref()?)?;
         let (ct, cc) = self.column(entry.cmpData.as_ref()?)?;
         if rt.nRows() != ct.nRows() {
@@ -719,14 +732,14 @@ impl Session {
             return None;
         }
         let id = self.allocateId();
-        self.edit(|d| d.fits.push(FitEntry { id, ..FitEntry::default() }));
+        self.edit(|d| d.activePanelMut().layers.push(Layer::Fit(FitLayer { id, ..FitLayer::default() })));
         Some(id)
     }
 
     /// Numeric columns of the Y file usable as covariates — everything but
     /// the Y column and (when from the same file) the X column, which is
     /// already available as `x`.
-    pub fn fitExtraColumns(&self, entry: &FitEntry) -> Vec<String> {
+    pub fn fitExtraColumns(&self, entry: &FitLayer) -> Vec<String> {
         let Some((yFile, yCol)) = &entry.yData else { return Vec::new() };
         let Some(table) = self.tables.get(yFile) else { return Vec::new() };
         table
@@ -736,7 +749,7 @@ impl Session {
             .collect()
     }
 
-    pub fn computeFit(&self, entry: &FitEntry) -> Result<FitResult, String> {
+    pub fn computeFit(&self, entry: &FitLayer) -> Result<FitResult, String> {
         let key = serde_json::to_string(&(&entry.xData, &entry.yData, &entry.model, &entry.p0)).unwrap_or_default();
         if let Some(r) = self.fitCache.borrow().get(&key) {
             return r.clone();
@@ -746,7 +759,7 @@ impl Session {
         result
     }
 
-    fn computeFitUncached(&self, entry: &FitEntry) -> Result<FitResult, String> {
+    fn computeFitUncached(&self, entry: &FitLayer) -> Result<FitResult, String> {
         let (Some(xs), Some(ys)) = (&entry.xData, &entry.yData) else {
             return Err("Select X and Y columns.".into());
         };
@@ -815,16 +828,21 @@ impl Session {
 
     // ── Figure ───────────────────────────────────────────────────────
 
-    pub fn view(&self) -> ViewOverride {
-        self.view
+    /// The pan/zoom of a panel (none when it shows its own limits).
+    pub fn view(&self, panel: i64) -> ViewOverride {
+        self.view.get(&panel).copied().unwrap_or_default()
     }
 
-    pub fn setView(&mut self, view: ViewOverride) {
-        self.view = view;
+    pub fn setView(&mut self, panel: i64, view: ViewOverride) {
+        if view == ViewOverride::default() {
+            self.view.remove(&panel);
+        } else {
+            self.view.insert(panel, view);
+        }
     }
 
     pub fn resetView(&mut self) {
-        self.view = ViewOverride::default();
+        self.view.clear();
     }
 
     fn parseLimits(min: &str, max: &str) -> Option<(f64, f64)> {
@@ -835,22 +853,64 @@ impl Session {
         Some((a.parse().ok()?, b.parse().ok()?))
     }
 
-    /// The series list exactly as it will be drawn: visible rows with data,
-    /// then fit overlays. Also returns the labels of rows that had to be
-    /// skipped.
-    fn plottedSeries(&self) -> (Vec<PlotSeries>, Vec<String>, Vec<(String, String)>) {
+    /// A panel's series and fits in legend order: as listed in
+    /// `legend.order`, then the rest in stacking order. This order also
+    /// assigns automatic colours.
+    fn legendRanked(panel: &Panel) -> (Vec<&SeriesLayer>, Vec<&FitLayer>) {
+        let rank = |id: i64| panel.legend.order.iter().position(|&o| o == id).unwrap_or(usize::MAX);
+        let mut series: Vec<&SeriesLayer> = panel.series().collect();
+        let mut fits: Vec<&FitLayer> = panel.fits().collect();
+        // Stable sorts: unlisted layers keep their stacking order.
+        series.sort_by_key(|e| rank(e.id));
+        fits.sort_by_key(|e| rank(e.id));
+        (series, fits)
+    }
+
+    /// The colour each series of a panel takes when it has none of its own:
+    /// the next cycle colour among the plotted ones, or for a hidden series
+    /// the colour of its row.
+    fn autoColours(panel: &Panel, plotted: impl Fn(&SeriesLayer) -> bool) -> HashMap<i64, String> {
+        let (series, _) = Self::legendRanked(panel);
+        let mut slot = 0;
+        series
+            .iter()
+            .enumerate()
+            .map(|(row, e)| {
+                let index = if e.show && plotted(e) {
+                    slot += 1;
+                    slot - 1
+                } else {
+                    row
+                };
+                (e.id, cycleColor(index).hex())
+            })
+            .collect()
+    }
+
+    /// A layer's place in the drawing order, as the renderer's z value.
+    /// Layers start above the grid (1.5) and axes frame (2.5).
+    fn stackZ(panel: &Panel, id: i64) -> f64 {
+        10.0 + panel.layers.iter().position(|l| l.id() == id).unwrap_or(0) as f64
+    }
+
+    /// A panel's series exactly as they will be drawn, in legend order:
+    /// visible series with data, then fit curves. Also returns the labels
+    /// of series that had to be skipped, and each drawn series' column
+    /// names for the automatic axis labels.
+    fn plottedSeries(&self, panel: &Panel) -> (Vec<PlotSeries>, Vec<String>, Vec<(String, String)>) {
         let mut out = Vec::new();
         let mut skipped = Vec::new();
-        let mut axisNames = Vec::new(); // (x column, y column) per series, for auto labels
+        let mut axisNames = Vec::new();
         let marker = |m: &Option<String>| m.as_deref().and_then(Marker::parse);
-        for e in self.doc.series.iter().filter(|e| e.show) {
+        let (series, fits) = Self::legendRanked(panel);
+        for e in series.into_iter().filter(|e| e.show) {
             let (Some((_, xCol)), Some((_, yCol))) = (&e.xData, &e.yData) else { continue };
             let auto = format!("{yCol} vs {xCol}");
             let Some(data) = self.seriesData(e) else {
                 skipped.push(auto);
                 continue;
             };
-            let kind = match e.kind {
+            let kind = match e.plot {
                 SeriesKind::Line => figure::SeriesKind::Line,
                 SeriesKind::Scatter => figure::SeriesKind::Scatter,
                 SeriesKind::Histogram => figure::SeriesKind::Histogram,
@@ -875,10 +935,10 @@ impl Session {
                 rightAxis: e.useRightAxis && kind != figure::SeriesKind::Histogram,
                 smoothWindow: (e.smoothing && kind == figure::SeriesKind::Line).then_some((e.smoothWindow.round() as usize).max(2)),
                 bins: (e.bins.round() as usize).clamp(1, 10_000),
-                zorder: e.zorder,
+                zorder: Self::stackZ(panel, e.id),
             });
         }
-        for f in self.doc.fits.iter().filter(|f| f.overlay) {
+        for f in fits.into_iter().filter(|f| f.show && f.overlay) {
             let Ok(result) = self.computeFit(f) else { continue };
             if result.fittedX.len() < 2 {
                 continue;
@@ -919,29 +979,23 @@ impl Session {
                 rightAxis: false,
                 smoothWindow: None,
                 bins: 20,
-                zorder: f.zorder,
+                zorder: Self::stackZ(panel, f.id),
             });
         }
         (out, skipped, axisNames)
     }
 
-    /// The effective colour of each series row, for the swatches.
+    /// The effective colour of every series, for the swatches.
     pub fn swatches(&self) -> HashMap<String, String> {
-        let (plotted, _, _) = self.plottedSeries();
-        self.doc
-            .series
-            .iter()
-            .enumerate()
-            .map(|(row, e)| {
-                let c = plotted
-                    .iter()
-                    .find(|s| s.id == Some(e.id))
-                    .map(|s| s.color)
-                    .or_else(|| e.color.as_deref().and_then(parseColor))
-                    .unwrap_or_else(|| cycleColor(row));
-                (e.id.to_string(), c.hex())
-            })
-            .collect()
+        let mut out = HashMap::new();
+        for p in &self.doc.panels {
+            let auto = Self::autoColours(p, |e| self.seriesData(e).is_some());
+            for e in p.series() {
+                let c = e.color.as_deref().and_then(parseColor).map(|c| c.hex()).or_else(|| auto.get(&e.id).cloned()).unwrap_or_default();
+                out.insert(e.id.to_string(), c);
+            }
+        }
+        out
     }
 
     /// Build the figure from the document. Sizes are in points.
@@ -949,14 +1003,37 @@ impl Session {
         if !self.hasData() {
             return (FigureSpec::placeholder(widthPt, heightPt, EMPTY_MESSAGE), None);
         }
-        let ui = &self.doc.ui;
-        let (series, skipped, axisNames) = self.plottedSeries();
+        let mut panels = Vec::new();
+        let mut skipped = Vec::new();
+        let mut anything = false;
+        for p in &self.doc.panels {
+            let (spec, missing) = self.panelSpec(p, transparent);
+            anything |= !spec.series.is_empty();
+            skipped.extend(missing);
+            panels.push(spec);
+        }
         let warning = (!skipped.is_empty())
             .then(|| format!("Skipped (missing columns, text data, or files of different length): {}", skipped.join(", ")));
-        if series.is_empty() {
+        if !anything {
             return (FigureSpec::placeholder(widthPt, heightPt, NO_SERIES_MESSAGE), warning);
         }
+        let g = &self.doc.grid;
+        let spec = FigureSpec {
+            widthPt,
+            heightPt,
+            fontFamily: self.doc.page.font.clone(),
+            transparent,
+            placeholder: None,
+            grid: GridSpec { rows: g.rows, cols: g.cols, rowRatios: g.rowRatios.clone(), colRatios: g.colRatios.clone(), hGap: g.hGap, wGap: g.wGap },
+            panels,
+        };
+        (spec, warning)
+    }
 
+    /// One panel, resolved for drawing. Also returns the series skipped.
+    fn panelSpec(&self, p: &Panel, transparent: bool) -> (PanelSpec, Vec<String>) {
+        let ax = &p.axes;
+        let (series, skipped, axisNames) = self.plottedSeries(p);
         let label = |raw: &str, auto: &dyn Fn() -> String| -> String {
             let t = raw.trim();
             if t.eq_ignore_ascii_case("#none") {
@@ -970,80 +1047,75 @@ impl Session {
         let primary: Vec<usize> = (0..series.len()).filter(|&i| !series[i].rightAxis).collect();
         let source: Vec<usize> = if primary.is_empty() { (0..series.len()).collect() } else { primary };
         let unique = |yAxis: bool, fallback: &str| {
-            let mut names: Vec<&String> =
-                source.iter().map(|&i| if yAxis { &axisNames[i].1 } else { &axisNames[i].0 }).collect();
+            let mut names: Vec<&String> = source.iter().map(|&i| if yAxis { &axisNames[i].1 } else { &axisNames[i].0 }).collect();
             names.sort();
             names.dedup();
             if names.len() == 1 { names[0].clone() } else { fallback.to_owned() }
         };
-        let xLabel = label(&ui.xLabel, &|| unique(false, "X"));
-        let yLabel = label(&ui.yLabel, &|| unique(true, "Y"));
-        let title = label(&ui.title, &|| if self.tables.len() == 1 { self.tables.keys().next().cloned().unwrap_or_default() } else { String::new() });
-
-        let xIsDate = self.doc.series.iter().filter(|e| e.show && e.kind != SeriesKind::Histogram).any(|e| {
+        let xLabel = label(&ax.xLabel, &|| unique(false, "X"));
+        let yLabel = label(&ax.yLabel, &|| unique(true, "Y"));
+        let title = label(&ax.title, &|| if self.tables.len() == 1 { self.tables.keys().next().cloned().unwrap_or_default() } else { String::new() });
+        let xIsDate = p.series().filter(|e| e.show && e.plot != SeriesKind::Histogram).any(|e| {
             e.xData.as_ref().and_then(|s| self.column(s)).is_some_and(|(_, c)| c.kind() == ColumnKind::Datetime)
         });
+        let z = |id: i64| Self::stackZ(p, id);
 
-        let mut texts: Vec<TextSpec> = self
-            .doc
-            .annotations
-            .iter()
-            .filter(|a| a.show && !a.text.trim().is_empty())
-            .map(|a| TextSpec {
-                tag: TextTag::Annotation(a.id),
-                text: a.text.clone(),
-                dataCoords: a.coordType == CoordType::Data,
-                x: a.x,
-                y: a.y,
-                fontSize: a.fontSize.clamp(1.0, 400.0),
-                weight: FontWeight::parse(&a.fontWeight),
-                color: parseColor(&a.color).unwrap_or(Rgba::BLACK),
-                rotation: a.rotation,
-                ha: a.ha.clone(),
-                va: a.va.clone(),
-                zorder: a.zorder,
-            })
-            .collect();
-        for c in &self.doc.comparisons {
-            if !METRIC_KEYS.iter().any(|k| c.metrics.get(k).is_some_and(|m| m.add)) {
-                continue;
-            }
-            let Some(results) = self.computeComparison(c) else { continue };
-            for key in METRIC_KEYS {
-                let Some(cfg) = c.metrics.get(key).filter(|m| m.add) else { continue };
-                let s = &cfg.settings;
-                let mut text = format!("{key}: {}", formatF(results.get(key).unwrap_or(f64::NAN), s.decimals.clamp(0.0, 12.0) as usize));
-                if !s.unit.is_empty() {
-                    text = format!("{text} {}", s.unit);
+        let mut texts: Vec<TextSpec> = Vec::new();
+        for layer in &p.layers {
+            match layer {
+                Layer::Text(a) if a.show && !a.text.trim().is_empty() => texts.push(TextSpec {
+                    tag: TextTag::Annotation(a.id),
+                    text: a.text.clone(),
+                    dataCoords: a.coordType == CoordType::Data,
+                    x: a.x,
+                    y: a.y,
+                    fontSize: a.fontSize.clamp(1.0, 400.0),
+                    weight: FontWeight::parse(&a.fontWeight),
+                    color: parseColor(&a.color).unwrap_or(Rgba::BLACK),
+                    rotation: a.rotation,
+                    ha: a.ha.clone(),
+                    va: a.va.clone(),
+                    zorder: z(a.id),
+                }),
+                Layer::Metric(c) if c.show => {
+                    if !METRIC_KEYS.iter().any(|k| c.metrics.get(k).is_some_and(|m| m.add)) {
+                        continue;
+                    }
+                    let Some(results) = self.computeComparison(c) else { continue };
+                    for key in METRIC_KEYS {
+                        let Some(cfg) = c.metrics.get(key).filter(|m| m.add) else { continue };
+                        let s = &cfg.settings;
+                        let mut text = format!("{key}: {}", formatF(results.get(key).unwrap_or(f64::NAN), s.decimals.clamp(0.0, 12.0) as usize));
+                        if !s.unit.is_empty() {
+                            text = format!("{text} {}", s.unit);
+                        }
+                        texts.push(TextSpec {
+                            tag: TextTag::Metric(c.id, key.to_owned()),
+                            text,
+                            dataCoords: false,
+                            x: s.x,
+                            y: s.y,
+                            fontSize: s.fontSize.clamp(1.0, 400.0),
+                            weight: FontWeight::parse(&s.fontWeight),
+                            color: parseColor(&s.color).unwrap_or(Rgba::BLACK),
+                            rotation: 0.0,
+                            ha: s.ha.clone(),
+                            va: s.va.clone(),
+                            zorder: z(c.id),
+                        });
+                    }
                 }
-                texts.push(TextSpec {
-                    tag: TextTag::Metric(c.id, key.to_owned()),
-                    text,
-                    dataCoords: false,
-                    x: s.x,
-                    y: s.y,
-                    fontSize: s.fontSize.clamp(1.0, 400.0),
-                    weight: FontWeight::parse(&s.fontWeight),
-                    color: parseColor(&s.color).unwrap_or(Rgba::BLACK),
-                    rotation: 0.0,
-                    ha: s.ha.clone(),
-                    va: s.va.clone(),
-                    zorder: c.zorder,
-                });
+                _ => {}
             }
         }
 
-        let shapes = self
-            .doc
-            .shapes
+        let shapes = p
+            .layers
             .iter()
-            .filter(|s| s.show)
-            .filter_map(|s| {
-                let kind = ShapeKind::parse(&s.kind)?;
-                let image = if kind == ShapeKind::Image { Some(self.images.get(&s.imageId?)?.base64.clone()) } else { None };
-                Some(ShapeSpec {
+            .filter_map(|l| match l {
+                Layer::Shape(s) if s.show => Some(ShapeSpec {
                     id: s.id,
-                    kind,
+                    kind: ShapeKind::parse(&s.shape).filter(|k| *k != ShapeKind::Image)?,
                     x: s.x,
                     y: s.y,
                     w: s.w,
@@ -1053,50 +1125,71 @@ impl Session {
                     fill: s.fill.as_deref().and_then(parseColor),
                     alpha: s.alpha,
                     linewidth: s.linewidth.max(0.0),
-                    zorder: s.zorder,
-                    image,
-                })
+                    zorder: z(s.id),
+                    image: None,
+                }),
+                Layer::Image(i) if i.show => Some(ShapeSpec {
+                    id: i.id,
+                    kind: ShapeKind::Image,
+                    x: i.x,
+                    y: i.y,
+                    w: i.w,
+                    h: i.h,
+                    angle: i.angle,
+                    stroke: Rgba::BLACK,
+                    fill: None,
+                    alpha: i.alpha,
+                    linewidth: 0.0,
+                    zorder: z(i.id),
+                    image: Some(self.images.get(&i.imageId?)?.base64.clone()),
+                }),
+                _ => None,
             })
             .collect();
 
-        let spec = FigureSpec {
-            widthPt,
-            heightPt,
-            placeholder: None,
+        let view = self.view(p.id);
+        let place = match p.place {
+            Placement::Cell(c) => PanelPlace::Cell { row: c.row, col: c.col, rowSpan: c.rowSpan, colSpan: c.colSpan },
+            Placement::Inset(i) => match self.doc.panels.iter().position(|h| h.id == i.host) {
+                Some(host) => PanelPlace::Inset { host, x: i.x, y: i.y, w: i.w, h: i.h },
+                None => PanelPlace::Cell { row: 0, col: 0, rowSpan: 1, colSpan: 1 },
+            },
+        };
+        let spec = PanelSpec {
+            id: p.id,
+            place,
             title,
             xLabel,
             yLabel,
-            fontFamily: if ui.fontFamily.trim().is_empty() { crate::plot::text::DEFAULT_FAMILY.into() } else { ui.fontFamily.clone() },
-            axisLabelSize: ui.axisLabelSize,
-            titleSize: ui.titleSize,
-            legendSize: ui.legendSize,
-            xTickSize: ui.xTickSize,
-            yTickSize: ui.yTickSize,
-            xTickCount: ui.xTickCount.round().clamp(1.0, 50.0) as usize,
-            yTickCount: ui.yTickCount.round().clamp(1.0, 50.0) as usize,
-            xLog: ui.xLog,
-            yLog: ui.yLog,
-            reverseX: ui.reverseX,
-            reverseY: ui.reverseY,
-            equalAspect: ui.equalAspect,
-            boxAspect: (ui.boxAspect && ui.boxAspectW > 0.0).then(|| ui.boxAspectH / ui.boxAspectW),
-            xLim: self.view.xLim.or_else(|| Self::parseLimits(&ui.xMin, &ui.xMax)),
-            yLim: self.view.yLim.or_else(|| Self::parseLimits(&ui.yMin, &ui.yMax)),
-            y2Lim: self.view.y2Lim,
-            showGrid: ui.showGrid,
+            fontFamily: self.doc.page.font.clone(),
+            axisLabelSize: ax.axisLabelSize,
+            titleSize: ax.titleSize,
+            legendSize: p.legend.size,
+            xTickSize: ax.xTickSize,
+            yTickSize: ax.yTickSize,
+            xTickCount: ax.xTickCount.round().clamp(1.0, 50.0) as usize,
+            yTickCount: ax.yTickCount.round().clamp(1.0, 50.0) as usize,
+            xLog: ax.xLog,
+            yLog: ax.yLog,
+            reverseX: ax.reverseX,
+            reverseY: ax.reverseY,
+            equalAspect: ax.equalAspect,
+            boxAspect: (ax.boxAspect && ax.boxAspectW > 0.0).then(|| ax.boxAspectH / ax.boxAspectW),
+            xLim: view.xLim.or_else(|| Self::parseLimits(&ax.xMin, &ax.xMax)),
+            yLim: view.yLim.or_else(|| Self::parseLimits(&ax.yMin, &ax.yMax)),
+            y2Lim: view.y2Lim,
+            showGrid: ax.showGrid,
             transparent,
-            showLegend: ui.showLegend,
-            legendPos: match self.doc.legendLoc {
+            showLegend: p.legend.show,
+            legendPos: match p.legend.at {
                 Some((x, y)) => LegendPos::At(x, y),
-                None => LegendPos::Named(ui.legendPos.clone()),
+                None => LegendPos::Named(p.legend.position.clone()),
             },
-            legendFrame: ui.legendFrame,
+            legendFrame: p.legend.frame,
             xIsDate,
             series,
-            refLines: self
-                .doc
-                .refLines
-                .iter()
+            refLines: p
+                .refLines()
                 .filter(|l| l.show)
                 .map(|l| RefLineSpec {
                     id: l.id,
@@ -1106,13 +1199,11 @@ impl Session {
                     linestyle: l.linestyle.clone(),
                     linewidth: l.linewidth.max(0.0),
                     alpha: l.alpha.clamp(0.0, 1.0),
-                    zorder: l.zorder,
+                    zorder: z(l.id),
                 })
                 .collect(),
-            fills: self
-                .doc
-                .fills
-                .iter()
+            fills: p
+                .bands()
                 .filter(|f| f.show)
                 .map(|f| FillSpec {
                     horizontal: f.orientation == Orientation::Horizontal,
@@ -1121,13 +1212,13 @@ impl Session {
                     color: f.color.as_deref().and_then(parseColor).unwrap_or(Rgba::rgb(0x1f, 0x77, 0xb4)),
                     alpha: f.alpha.clamp(0.0, 1.0),
                     label: f.legendLabel.clone(),
-                    zorder: f.zorder,
+                    zorder: z(f.id),
                 })
                 .collect(),
             texts,
             shapes,
         };
-        (spec, warning)
+        (spec, skipped)
     }
 
     /// Render for the window at a pixel size, remembering the result for
@@ -1166,19 +1257,26 @@ impl Session {
         export::rasterize(&spec, &self.fonts, dpi)
     }
 
-    /// The plotted (filtered) x/y of each visible series as CSV.
+    /// The plotted (filtered) x/y of each visible series as CSV. With
+    /// several panels, each column is prefixed with its panel's number.
     pub fn plottedDataCsv(&self) -> Result<String, String> {
         let mut columns = Vec::new();
-        for e in self.doc.series.iter().filter(|e| e.show) {
-            let (Some((xf, xCol)), Some((_, yCol))) = (&e.xData, &e.yData) else { continue };
-            let Some(data) = self.seriesData(e) else { continue };
-            let label = if e.legendLabel.is_empty() { format!("{yCol} vs {xCol}") } else { e.legendLabel.clone() };
-            let xIsDate = self.column(&(xf.clone(), xCol.clone())).is_some_and(|(_, c)| c.kind() == ColumnKind::Datetime);
-            columns.push(Column {
-                name: format!("{label} · x"),
-                data: if xIsDate { ColumnData::Datetime(data.x) } else { ColumnData::Numeric(data.x) },
-            });
-            columns.push(Column::numeric(format!("{label} · y"), data.y));
+        let many = self.doc.panels.len() > 1;
+        for (n, p) in self.doc.panels.iter().enumerate() {
+            for e in Self::legendRanked(p).0.into_iter().filter(|e| e.show) {
+                let (Some((xf, xCol)), Some((_, yCol))) = (&e.xData, &e.yData) else { continue };
+                let Some(data) = self.seriesData(e) else { continue };
+                let mut label = if e.legendLabel.is_empty() { format!("{yCol} vs {xCol}") } else { e.legendLabel.clone() };
+                if many {
+                    label = format!("{} · {label}", n + 1);
+                }
+                let xIsDate = self.column(&(xf.clone(), xCol.clone())).is_some_and(|(_, c)| c.kind() == ColumnKind::Datetime);
+                columns.push(Column {
+                    name: format!("{label} · x"),
+                    data: if xIsDate { ColumnData::Datetime(data.x) } else { ColumnData::Numeric(data.x) },
+                });
+                columns.push(Column::numeric(format!("{label} · y"), data.y));
+            }
         }
         if columns.is_empty() {
             return Err("No plotted series to export".into());
@@ -1194,11 +1292,10 @@ impl Session {
             canUndo: self.canUndo(),
             canRedo: self.canRedo(),
             swatches: self.swatches(),
-            layers: self.doc.layerOrder(),
             fits: self
                 .doc
-                .fits
-                .iter()
+                .layers()
+                .filter_map(|(_, l)| if let Layer::Fit(f) = l { Some(f) } else { None })
                 .map(|f| {
                     let r = self.computeFit(f);
                     (
@@ -1207,8 +1304,13 @@ impl Session {
                     )
                 })
                 .collect(),
-            comparisons: self.doc.comparisons.iter().map(|c| (c.id.to_string(), self.computeComparison(c))).collect(),
-            hasView: self.view != ViewOverride::default(),
+            comparisons: self
+                .doc
+                .layers()
+                .filter_map(|(_, l)| if let Layer::Metric(c) = l { Some(c) } else { None })
+                .map(|c| (c.id.to_string(), self.computeComparison(c)))
+                .collect(),
+            hasView: !self.view.is_empty(),
             dirty: self.revision != self.savedRevision && self.hasData(),
             projectName: self.projectPath.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()),
         }
@@ -1244,11 +1346,19 @@ impl Session {
         self.undoStack.clear();
         self.redoStack.clear();
         self.lastCoalesce = None;
-        self.view = ViewOverride::default();
+        self.view.clear();
         self.normalize();
     }
 
-    pub(crate) fn setUi(&mut self, ui: UiSettings) {
-        self.edit(|d| d.ui = ui);
+    /// Apply template settings to the page and the active panel.
+    pub(crate) fn applySettings(&mut self, page: Page, axes: AxesSettings, legend: Legend) {
+        self.edit(|d| {
+            d.page = page;
+            let p = d.activePanelMut();
+            p.axes = axes;
+            // A template carries the legend's look, not where it was dragged
+            // or which series it lists first.
+            p.legend = Legend { at: p.legend.at, order: std::mem::take(&mut p.legend.order), ..legend };
+        });
     }
 }

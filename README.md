@@ -122,9 +122,9 @@ Formulas are parsed and evaluated by Alekhyam itself — they can only compute n
 - Exactly what you see — the screen and every export come from the same renderer, at the figure's size.
 
 ### Everything else
-- **Projects** — save everything (data, series, styles, shapes, images, fits) to one self-contained **`.plot`** file. Projects saved by the earlier Python version open unchanged.
+- **Projects** — save everything (data, series, styles, shapes, images, fits) to one self-contained **`.plot`** file. Projects saved by earlier versions, including the Python one, open and look the same; they are saved in the current format from then on.
 - **Templates** — save and reload your axis and style settings as JSON.
-- **Undo / redo** — 20 steps covering every change to the chart.
+- **Undo / redo** — 100 steps covering every change to the chart.
 - **Dark theme by default** (light and follow-system available); the chart itself always stays on white, the publishing convention.
 - **Unsaved-changes** marker; Ctrl+S saves back to the open project.
 - Built-in user guide (**F1**) and shortcuts sheet (**?**).

@@ -3,8 +3,8 @@
 // palette.
 
 import { h, setChildren, fromHtml, fileName, plainText } from "./dom.js";
-import { icon, KIND_ICON } from "./icons.js";
-import { app, on, select, LISTS, entryName } from "./store.js";
+import { icon, layerIcon } from "./icons.js";
+import { app, on, select, entryName } from "./store.js";
 import { menu, closePopovers } from "./overlays.js";
 import { iconButton } from "./controls.js";
 import { COMMANDS, paletteCommands, menuItems, run, isEnabled } from "./commands.js";
@@ -80,11 +80,9 @@ function paletteEntries() {
   }));
   const doc = app.view?.doc;
   if (doc) {
-    for (const [kind, list] of Object.entries(LISTS)) {
-      for (const e of doc[list]) {
-        const glyph = KIND_ICON[kind];
-        const iconName = typeof glyph === "string" ? glyph : typeof glyph === "function" ? glyph(e.kind) : glyph[e.kind] || glyph[e.orientation];
-        items.push({ title: plainText(entryName(kind, e)), group: "Layer", icon: iconName, keys: null, disabled: false, run: () => select(kind, e.id) });
+    for (const p of doc.panels) {
+      for (const e of p.layers) {
+        items.push({ title: plainText(entryName(e.kind, e)), group: "Layer", icon: layerIcon(e.kind, e), keys: null, disabled: false, run: () => select(e.kind, e.id) });
       }
     }
   }

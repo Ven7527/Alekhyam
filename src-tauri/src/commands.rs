@@ -7,8 +7,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use alekhyamCore::export::ExportFormat;
 use alekhyamCore::fit::FitResult;
-use alekhyamCore::layers::{LayerKind, LayerMove, LayerRef};
-use alekhyamCore::model::{Document, FitEntry};
+use alekhyamCore::layers::LayerMove;
+use alekhyamCore::model::{Document, FitLayer};
 use alekhyamCore::plot::hover::HoverInfo;
 use alekhyamCore::plot::text::BUNDLED_FONTS;
 use alekhyamCore::session::{RenderResult, Session, SessionView, TablePreview, ViewOverride};
@@ -273,15 +273,14 @@ pub fn addShape(state: State<'_, AppState>, kind: String, aspect: f64, at: Optio
 /// Restack a layer: `to` is "front", "back", "forward", "backward" or a
 /// position counted from the back.
 #[tauri::command]
-pub fn moveLayer(state: State<'_, AppState>, kind: String, id: i64, to: Value) -> Result<SessionView, String> {
-    let kind = LayerKind::parse(&kind).ok_or_else(|| format!("Not a layer: {kind}"))?;
+pub fn moveLayer(state: State<'_, AppState>, id: i64, to: Value) -> Result<SessionView, String> {
     let to = match &to {
         Value::String(s) => LayerMove::parse(s),
         Value::Number(n) => n.as_u64().map(|i| LayerMove::To(i as usize)),
         _ => None,
     }
     .ok_or("Unknown layer move")?;
-    lock(&state.session).moveLayer(LayerRef { kind, id }, to);
+    lock(&state.session).moveLayer(id, to);
     Ok(state.snapshot())
 }
 
@@ -322,7 +321,7 @@ pub fn addFit(state: State<'_, AppState>) -> SessionView {
 }
 
 #[tauri::command]
-pub fn runFit(state: State<'_, AppState>, entry: FitEntry) -> Result<FitResult, String> {
+pub fn runFit(state: State<'_, AppState>, entry: FitLayer) -> Result<FitResult, String> {
     lock(&state.session).computeFit(&entry)
 }
 
@@ -380,9 +379,10 @@ pub fn hover(state: State<'_, AppState>, x: f64, y: f64) -> Option<HoverInfo> {
     lock(&state.session).hover(x, y)
 }
 
+/// Pan/zoom one panel (the window's active panel).
 #[tauri::command]
-pub fn setView(state: State<'_, AppState>, view: ViewOverride) {
-    lock(&state.session).setView(view);
+pub fn setView(state: State<'_, AppState>, panel: i64, view: ViewOverride) {
+    lock(&state.session).setView(panel, view);
 }
 
 #[tauri::command]

@@ -5,8 +5,8 @@
 // opens it in the inspector.
 
 import { h, setChildren, mathText } from "./dom.js";
-import { icon, KIND_ICON } from "./icons.js";
-import { app, on, edit, select, byId, LISTS, entryName, hasData } from "./store.js";
+import { icon, layerIcon } from "./icons.js";
+import { app, on, edit, select, entryName, hasData, activePanel, layersOf, findLayer } from "./store.js";
 import { menu } from "./overlays.js";
 import { iconButton, cssColor } from "./controls.js";
 import { menuItems, run, moveLayer } from "./commands.js";
@@ -18,10 +18,8 @@ export const ADD_MENU = ["add.series", "add.allColumns", null, "add.fit", "add.c
   { label: "Shape", icon: "star", submenu: menuItems(["add.shape.rect", "add.shape.roundrect", "add.shape.ellipse", "add.shape.triangle", "add.shape.pentagon", "add.shape.hexagon", "add.shape.star"]) }, "add.image"];
 
 function glyphFor(kind, e, view) {
-  const g = KIND_ICON[kind];
-  const name = typeof g === "string" ? g : typeof g === "function" ? g(e.kind) : g[e.kind] || g[e.orientation];
-  const el = h("span", { class: "glyph", html: icon(name) });
-  const color = kind === "series" ? view.swatches[e.id] : kind === "fill" || kind === "refLine" ? e.color : kind === "shape" && e.kind !== "image" ? e.color : null;
+  const el = h("span", { class: "glyph", html: icon(layerIcon(kind, e)) });
+  const color = kind === "series" ? view.swatches[e.id] : kind === "band" || kind === "refLine" || kind === "shape" ? e.color : null;
   if (color) el.style.color = cssColor(color);
   return el;
 }
@@ -50,7 +48,7 @@ export function buildSidebar() {
       filesSig = fs;
       setChildren(fileList, v.files.map((f) => fileItem(f)));
     }
-    const ls = JSON.stringify([v.layers, v.doc.series, v.doc.fits, v.doc.comparisons, v.doc.refLines, v.doc.fills, v.doc.annotations, v.doc.shapes, v.swatches, v.fits, v.comparisons, app.selection]);
+    const ls = JSON.stringify([activePanel(v.doc).layers, v.swatches, v.fits, v.comparisons, app.selection]);
     if (ls !== layersSig) {
       layersSig = ls;
       renderLayers();
@@ -88,13 +86,13 @@ export function buildSidebar() {
 
   /** Quick-plot a column against the X the figure already uses. */
   function plotColumn(f, c) {
-    const first = app.view.doc.series.find((s) => s.xData && s.xData[0] === f.label);
+    const first = layersOf("series").find((s) => s.xData && s.xData[0] === f.label);
     const x = first ? first.xData : [f.label, f.columns[0].name];
     edit((d) => {
       // The engine fills every other field with its defaults.
-      d.series.push({ id: 0, show: true, xData: x, yData: [f.label, c.name] });
+      activePanel(d).layers.push({ kind: "series", id: 0, show: true, xData: x, yData: [f.label, c.name] });
     }, { force: true }).then(() => {
-      const s = app.view.doc.series;
+      const s = layersOf("series");
       select("series", s[s.length - 1].id);
     });
   }
@@ -104,13 +102,9 @@ export function buildSidebar() {
     const d = v.doc;
     const figure = h("div", { class: `item figureItem${app.selection ? "" : " selected"}`, onclick: () => select(null) },
       h("span", { class: "glyph", html: icon("figure") }), h("span", { class: "text" }, "Figure & axes"));
-    const rows = [];
-    for (const layer of v.layers) {
-      const e = byId(d[LISTS[layer.kind]], layer.id);
-      if (e) rows.push(layerItem(layer.kind, e, rows.length));
-    }
+    const rows = activePanel(d).layers.map((e, i) => layerItem(e.kind, e, i));
     const blocks = [figure, h("div", { class: "stack" }, rows)];
-    if (hasData() && !d.series.length) blocks.push(h("div", { class: "note", style: { padding: "12px 10px" } }, "No series yet — use Add, or the + next to a column."));
+    if (hasData() && !layersOf("series", d).length) blocks.push(h("div", { class: "note", style: { padding: "12px 10px" } }, "No series yet — use Add, or the + next to a column."));
     else if (rows.length > 1) blocks.push(h("div", { class: "stackHint" }, "Lower rows draw in front"));
     setChildren(layerList, blocks);
   }
@@ -119,37 +113,36 @@ export function buildSidebar() {
     const v = app.view;
     const isSel = app.selection?.kind === kind && app.selection.id === e.id;
     const tools = h("span", { class: "tools" });
-    if (kind === "shape") {
+    if (kind === "shape" || kind === "image") {
       tools.append(h("button", { class: `iconBtn${e.locked ? " on" : ""}`, "data-tip": e.locked ? "Unlock" : "Lock", html: icon(e.locked ? "lock" : "unlock"), onclick: (ev) => {
         ev.stopPropagation();
-        edit((d) => void (byId(d.shapes, e.id).locked = !e.locked), { force: true });
+        edit((d) => void (findLayer(d, e.id).locked = !e.locked), { force: true });
       } }));
     }
-    if ("show" in e) {
-      tools.append(h("button", { class: `iconBtn${e.show ? "" : " on"}`, "data-tip": e.show ? "Hide" : "Show", html: icon(e.show ? "eye" : "eyeOff"), onclick: (ev) => {
-        ev.stopPropagation();
-        edit((d) => void (byId(d[LISTS[kind]], e.id).show = !e.show), { force: true });
-      } }));
-    }
+    tools.append(h("button", { class: `iconBtn${e.show ? "" : " on"}`, "data-tip": e.show ? "Hide" : "Show", html: icon(e.show ? "eye" : "eyeOff"), onclick: (ev) => {
+      ev.stopPropagation();
+      edit((d) => void (findLayer(d, e.id).show = !e.show), { force: true });
+    } }));
     let meta = null;
     if (kind === "fit") {
       const r = v.fits[e.id]?.result;
       meta = r ? `R² ${r.r2.toFixed(3)}` : "—";
-    } else if (kind === "comparison") {
+    } else if (kind === "metric") {
       const m = v.comparisons[e.id];
       meta = m ? `RMSD ${Number(m.RMSD.toPrecision(3))}` : "—";
-    } else if (kind === "series" && e.useRightAxis && e.kind !== "histogram") meta = "right";
-    const row = h("div", { class: `item${isSel ? " selected" : ""}${"show" in e && !e.show ? " off" : ""}`, "data-id": String(e.id) },
+    } else if (kind === "series" && e.useRightAxis && e.plot !== "histogram") meta = "right";
+    const row = h("div", { class: `item${isSel ? " selected" : ""}${!e.show ? " off" : ""}`, "data-id": String(e.id) },
       glyphFor(kind, e, v), h("span", { class: "text" }, mathText(entryName(kind, e))), meta ? h("span", { class: "meta" }, meta) : null, tools);
     row.addEventListener("click", () => select(kind, e.id));
     row.addEventListener("contextmenu", (ev) => {
       ev.preventDefault();
       select(kind, e.id);
       const items = [];
-      if (kind !== "comparison") items.push({ label: "Duplicate", icon: "copy", keys: "Ctrl+D", onClick: () => run("edit.duplicate") });
+      if (kind !== "metric") items.push({ label: "Duplicate", icon: "copy", keys: "Ctrl+D", onClick: () => run("edit.duplicate") });
       if (kind === "series") {
-        items.push({ label: "Show only this", icon: "eye", onClick: () => edit((d) => d.series.forEach((s) => (s.show = s.id === e.id)), { force: true }) });
-        items.push({ label: "Show all series", onClick: () => edit((d) => d.series.forEach((s) => (s.show = true)), { force: true }) });
+        const allSeries = (d) => activePanel(d).layers.filter((s) => s.kind === "series");
+        items.push({ label: "Show only this", icon: "eye", onClick: () => edit((d) => allSeries(d).forEach((s) => (s.show = s.id === e.id)), { force: true }) });
+        items.push({ label: "Show all series", onClick: () => edit((d) => allSeries(d).forEach((s) => (s.show = true)), { force: true }) });
       }
       items.push({ separator: true }, ...menuItems(["layer.front", "layer.forward", "layer.backward", "layer.back"]));
       items.push({ separator: true }, { label: "Delete", icon: "trash", keys: "Del", danger: true, onClick: () => run("edit.delete") });

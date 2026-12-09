@@ -108,7 +108,7 @@ const PAGES = [
 <h2>Templates</h2>
 <p><b>Style templates → Save</b> (app menu) stores the axis and style settings (labels, limits, scales, fonts, legend, grid, ticks, aspect) as JSON; <b>Apply</b> sets them on the current figure.</p>
 <h2>Undo / redo</h2>
-<p><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd> — 20 steps covering series, styles, labels, lines, bands, annotations, shapes, fits and comparisons. Adding a computed column changes the data itself and is not undone.</p>`],
+<p><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd> — 100 steps covering series, styles, labels, lines, bands, annotations, shapes, fits and comparisons. Adding a computed column changes the data itself and is not undone.</p>`],
 ];
 
 

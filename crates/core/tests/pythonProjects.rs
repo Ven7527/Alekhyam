@@ -73,15 +73,18 @@ fn everyFixtureHasExpectations() {
 fn pythonProjectsOpenWithEveryRow() {
     for ex in EXPECTED {
         let (s, raw) = open(ex.name);
-        let doc = s.doc();
+        // Format 1 lists become layers of one panel; shapes split into
+        // shapes and images.
+        assert_eq!(s.doc().panels.len(), 1, "{}", ex.name);
+        let p = &s.doc().panels[0];
         let counts = [
-            ("series", doc.series.len()),
-            ("refLines", doc.refLines.len()),
-            ("fills", doc.fills.len()),
-            ("annotations", doc.annotations.len()),
-            ("shapes", doc.shapes.len()),
-            ("comparisons", doc.comparisons.len()),
-            ("fits", doc.fits.len()),
+            ("series", p.series().count()),
+            ("refLines", p.refLines().count()),
+            ("fills", p.bands().count()),
+            ("annotations", p.texts().count()),
+            ("shapes", p.shapes().count() + p.images().count()),
+            ("comparisons", p.metrics().count()),
+            ("fits", p.fits().count()),
         ];
         for (key, n) in counts {
             assert_eq!(n, raw[key].as_array().unwrap().len(), "{}: {key}", ex.name);
@@ -95,9 +98,10 @@ fn pythonProjectsOpenWithEveryRow() {
 fn pythonProjectsDrawWhatTheyHeld() {
     for ex in EXPECTED {
         let (s, _) = open(ex.name);
-        let (spec, warning) = s.figureSpec(460.8, 345.6, false);
+        let (figure, warning) = s.figureSpec(460.8, 345.6, false);
         assert_eq!(warning, None, "{}", ex.name);
-        assert_eq!(spec.placeholder, None, "{}", ex.name);
+        assert_eq!(figure.placeholder, None, "{}", ex.name);
+        let spec = &figure.panels[0];
         assert_eq!(spec.series.len(), ex.plottedSeries, "{}: series", ex.name);
         assert_eq!(spec.refLines.len(), ex.refLines, "{}: refLines", ex.name);
         assert_eq!(spec.fills.len(), ex.fills, "{}: fills", ex.name);
@@ -112,34 +116,61 @@ fn pythonProjectsDrawWhatTheyHeld() {
 #[test]
 fn pythonSettingsSurvive() {
     let (s, _) = open("styledSeries");
-    let ui = &s.doc().ui;
-    assert_eq!(ui.title, "Decay at $300\\,$K");
-    assert!(ui.yLog && ui.showGrid && !ui.legendFrame);
-    assert_eq!((ui.titleSize, ui.axisLabelSize), (14.0, 12.0));
-    assert!(s.doc().series.iter().any(|e| e.useRightAxis));
-    assert!(s.doc().series.iter().any(|e| !e.show));
+    let p = &s.doc().panels[0];
+    let ax = &p.axes;
+    assert_eq!(ax.title, "Decay at $300\\,$K");
+    assert!(ax.yLog && ax.showGrid && !p.legend.frame);
+    assert_eq!((ax.titleSize, ax.axisLabelSize), (14.0, 12.0));
+    assert!(p.series().any(|e| e.useRightAxis));
+    assert!(p.series().any(|e| !e.show));
+    // "Measured" (id 2) was stacked on top but listed second in the legend.
+    assert_eq!(p.layers.last().unwrap().id(), 2);
+    assert_eq!(p.legend.order[..2], [1, 2]);
 
     let (s, _) = open("shapesAndImage");
-    let image = s.doc().shapes.iter().find(|e| e.kind == "image").unwrap();
+    let image = s.doc().panels[0].images().next().unwrap();
     assert!(s.image(image.imageId.unwrap()).is_some(), "the embedded PNG decodes");
-    assert!(s.doc().shapes.iter().any(|e| e.locked));
+    assert!(s.doc().panels[0].shapes().any(|e| e.locked));
 
     let (s, _) = open("annotations");
-    assert!(s.doc().legendLoc.is_some(), "a dragged legend keeps its place");
+    assert!(s.doc().panels[0].legend.at.is_some(), "a dragged legend keeps its place");
 }
 
 #[test]
 fn pythonProjectsRoundTripUnchanged() {
-    // Saving a Python project and reopening it must not lose or alter rows.
+    // An upgraded project saves as format 2 and reopens exactly as it was.
     for ex in EXPECTED {
         let (s, _) = open(ex.name);
+        let saved = s.projectJson();
+        assert_eq!(saved["formatVersion"], 2, "{}", ex.name);
+        assert!(saved.get("series").is_none() && saved.get("ui").is_none(), "{}: no format 1 keys", ex.name);
         let mut back = Session::new(fonts());
-        assert_eq!(back.applyProject(&s.projectJson()).unwrap(), 0, "{}", ex.name);
-        // `ui.version` records which app wrote the file, so it is meant to change.
-        let mut before = s.doc().clone();
-        before.ui.version = back.doc().ui.version.clone();
-        assert_eq!(back.doc(), &before, "{}", ex.name);
+        assert_eq!(back.applyProject(&saved).unwrap(), 0, "{}", ex.name);
+        assert_eq!(back.doc(), s.doc(), "{}", ex.name);
         let names = |s: &Session| s.tables().keys().cloned().collect::<Vec<_>>();
         assert_eq!(names(&back), names(&s), "{}", ex.name);
     }
+}
+
+#[test]
+fn rustFormatOneProjectsOpenWhole() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rust");
+    for name in ["restacked", "analysis", "twinDates"] {
+        let mut s = Session::new(fonts());
+        assert_eq!(s.openProject(&dir.join(format!("{name}.plot"))).unwrap(), 0, "{name}");
+    }
+    let mut s = Session::new(fonts());
+    s.openProject(&dir.join("restacked.plot")).unwrap();
+    let p = &s.doc().panels[0];
+    let kinds: Vec<&str> = p.layers.iter().map(|l| l.kind()).collect();
+    assert_eq!(kinds[0], "shape", "the rounded rectangle was sent to the back");
+    assert_eq!(*kinds.last().unwrap(), "band", "and a band brought to the front");
+    assert_eq!((s.doc().page.width, s.doc().page.height), (6.0, 4.0));
+}
+
+#[test]
+fn newerFormatsAreRefused() {
+    let mut s = Session::new(fonts());
+    let err = s.applyProject(&serde_json::json!({"app": "alekhyam", "formatVersion": 3})).unwrap_err();
+    assert!(err.contains("newer version"), "{err}");
 }

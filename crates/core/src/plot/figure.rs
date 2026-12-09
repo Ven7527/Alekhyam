@@ -172,12 +172,67 @@ pub enum LegendPos {
     At(f64, f64),
 }
 
+/// Where a panel sits on the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PanelPlace {
+    /// Grid cell (row, column) spanning `rowSpan` × `colSpan` cells.
+    Cell { row: usize, col: usize, rowSpan: usize, colSpan: usize },
+    /// Inside panel `host` (an index into the panel list), at fractions of
+    /// its cell with the origin bottom left.
+    Inset { host: usize, x: f64, y: f64, w: f64, h: f64 },
+}
+
+/// The page's layout grid. Ratios are relative (empty = equal); gaps in pt.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridSpec {
+    pub rows: usize,
+    pub cols: usize,
+    pub rowRatios: Vec<f64>,
+    pub colRatios: Vec<f64>,
+    pub hGap: f64,
+    pub wGap: f64,
+}
+
+impl Default for GridSpec {
+    fn default() -> Self {
+        Self { rows: 1, cols: 1, rowRatios: Vec::new(), colRatios: Vec::new(), hGap: 0.0, wGap: 0.0 }
+    }
+}
+
+/// A whole page: its size, the grid, and the panels on it.
 #[derive(Clone, Debug)]
 pub struct FigureSpec {
     pub widthPt: f64,
     pub heightPt: f64,
+    pub fontFamily: String,
+    pub transparent: bool,
     /// When set, draw an empty frame with this message instead of data.
     pub placeholder: Option<String>,
+    pub grid: GridSpec,
+    pub panels: Vec<PanelSpec>,
+}
+
+impl FigureSpec {
+    pub fn placeholder(widthPt: f64, heightPt: f64, message: &str) -> Self {
+        Self {
+            widthPt,
+            heightPt,
+            fontFamily: super::text::DEFAULT_FAMILY.into(),
+            transparent: false,
+            placeholder: Some(message.to_owned()),
+            grid: GridSpec::default(),
+            panels: Vec::new(),
+        }
+    }
+}
+
+/// One set of axes and what is drawn on them, fully resolved. Each item's
+/// `zorder` is its place in the drawing order; the grid and axes frame sit
+/// below every layer and the legend above.
+#[derive(Clone, Debug)]
+pub struct PanelSpec {
+    pub id: i64,
+    pub place: PanelPlace,
     pub title: String,
     pub xLabel: String,
     pub yLabel: String,
@@ -212,12 +267,12 @@ pub struct FigureSpec {
     pub shapes: Vec<ShapeSpec>,
 }
 
-impl FigureSpec {
-    pub fn placeholder(widthPt: f64, heightPt: f64, message: &str) -> Self {
+impl PanelSpec {
+    /// An empty panel with every setting at its default.
+    pub fn blank(id: i64) -> Self {
         Self {
-            widthPt,
-            heightPt,
-            placeholder: Some(message.to_owned()),
+            id,
+            place: PanelPlace::Cell { row: 0, col: 0, rowSpan: 1, colSpan: 1 },
             title: String::new(),
             xLabel: String::new(),
             yLabel: String::new(),
@@ -342,19 +397,38 @@ pub struct HitRegion {
     pub horizontal: bool,
 }
 
+/// Where one panel landed, in page pixels.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelLayout {
+    pub id: i64,
+    /// The panel's share of the page (its axes, labels and margins).
+    pub cell: Rect,
+    pub axes: Rect,
+    pub x: AxisMap,
+    pub y: AxisMap,
+    pub y2: Option<AxisMap>,
+    pub xIsDate: bool,
+    pub hits: Vec<HitRegion>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FigureLayout {
     pub width: f64,
     pub height: f64,
     pub pxPerPt: f64,
-    pub axes: Rect,
-    pub x: AxisMap,
-    pub y: AxisMap,
-    pub y2: Option<AxisMap>,
-    pub xIsDate: bool,
     pub placeholder: bool,
-    pub hits: Vec<HitRegion>,
+    /// One entry per panel, in the order of the spec.
+    pub panels: Vec<PanelLayout>,
+}
+
+impl FigureLayout {
+    /// The panel under a page-pixel point (insets before their hosts).
+    pub fn panelAt(&self, px: f64, py: f64) -> Option<&PanelLayout> {
+        let inside = |r: &Rect| px >= r.x0 && px <= r.x1 && py >= r.y0 && py <= r.y1;
+        self.panels.iter().rev().find(|p| inside(&p.cell))
+    }
 }
 
 pub struct Rendered {
@@ -450,10 +524,96 @@ fn validLimits(lim: Option<(f64, f64)>, log: bool) -> Option<(f64, f64)> {
     lim.filter(|(a, b)| a.is_finite() && b.is_finite() && a != b && (!log || (*a > 0.0 && *b > 0.0)))
 }
 
+/// Drawn after every layer, whatever the stack holds.
+const LEGEND_Z: f64 = 1e12;
+
+/// Cell rectangles (pt) for each panel: grid cells first, then insets
+/// inside their hosts.
+pub fn panelCells(spec: &FigureSpec) -> Vec<Rect> {
+    let g = &spec.grid;
+    let (rows, cols) = (g.rows.max(1), g.cols.max(1));
+    let edges = |n: usize, ratios: &[f64], total: f64, gap: f64| -> Vec<(f64, f64)> {
+        let weights: Vec<f64> = (0..n).map(|i| ratios.get(i).copied().filter(|r| r.is_finite() && *r > 0.0).unwrap_or(1.0)).collect();
+        let sum: f64 = weights.iter().sum();
+        let usable = (total - gap * (n - 1) as f64).max(n as f64);
+        let mut at = 0.0;
+        weights
+            .iter()
+            .map(|w| {
+                let size = usable * w / sum;
+                let span = (at, at + size);
+                at += size + gap;
+                span
+            })
+            .collect()
+    };
+    let xs = edges(cols, &g.colRatios, spec.widthPt, g.wGap.max(0.0));
+    let ys = edges(rows, &g.rowRatios, spec.heightPt, g.hGap.max(0.0));
+    let mut cells = vec![Rect { x0: 0.0, y0: 0.0, x1: spec.widthPt, y1: spec.heightPt }; spec.panels.len()];
+    for (i, p) in spec.panels.iter().enumerate() {
+        if let PanelPlace::Cell { row, col, rowSpan, colSpan } = p.place {
+            let (r0, c0) = (row.min(rows - 1), col.min(cols - 1));
+            let (r1, c1) = ((r0 + rowSpan.max(1)).min(rows) - 1, (c0 + colSpan.max(1)).min(cols) - 1);
+            cells[i] = Rect { x0: xs[c0].0, x1: xs[c1].1, y0: ys[r0].0, y1: ys[r1].1 };
+        }
+    }
+    for (i, p) in spec.panels.iter().enumerate() {
+        if let PanelPlace::Inset { host, x, y, w, h } = p.place {
+            if let Some(hc) = cells.get(host).copied().filter(|_| host != i) {
+                let (cw, ch) = (hc.width(), hc.height());
+                cells[i] = Rect { x0: hc.x0 + x * cw, x1: hc.x0 + (x + w) * cw, y0: hc.y1 - (y + h) * ch, y1: hc.y1 - y * ch };
+            }
+        }
+    }
+    cells
+}
+
 pub fn render(spec: &FigureSpec, fonts: &FontBook, opts: RenderOptions) -> Rendered {
-    let mut r = Renderer::new(spec, fonts, opts);
-    r.run();
-    r.finish()
+    let (w, h) = (spec.widthPt, spec.heightPt);
+    let k = opts.pxPerPt;
+    let (sw, sh) = if opts.interactive { (num(w * k), num(h * k)) } else { (format!("{}pt", num(w)), format!("{}pt", num(h))) };
+    let mut svg = String::with_capacity(4096);
+    let _ = write!(
+        svg,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="{sw}" height="{sh}" viewBox="0 0 {} {}" font-family="{}">"#,
+        num(w), num(h), esc(&spec.fontFamily)
+    );
+    let mut layout = FigureLayout { width: w * k, height: h * k, pxPerPt: k, placeholder: spec.placeholder.is_some(), panels: Vec::new() };
+    let mut defs = String::new();
+    let mut body = String::new();
+    if let Some(message) = &spec.placeholder {
+        let blank = PanelSpec { fontFamily: spec.fontFamily.clone(), ..PanelSpec::blank(0) };
+        let mut r = Renderer::new(&blank, fonts, opts, w, h);
+        r.runPlaceholder(message.clone());
+        let out = r.finish(0, Rect { x0: 0.0, y0: 0.0, x1: w, y1: h });
+        defs += &out.defs;
+        body += &out.body;
+        layout.panels.push(out.layout);
+    } else {
+        for (i, (p, cell)) in spec.panels.iter().zip(panelCells(spec)).enumerate() {
+            let mut r = Renderer::new(p, fonts, opts, cell.width(), cell.height());
+            r.run();
+            let out = r.finish(i, cell);
+            defs += &out.defs;
+            body += &out.body;
+            layout.panels.push(out.layout);
+        }
+    }
+    let _ = write!(svg, "<defs>{defs}</defs>");
+    if !spec.transparent {
+        let _ = write!(svg, r##"<rect width="{}" height="{}" fill="#ffffff"/>"##, num(w), num(h));
+    }
+    svg += &body;
+    svg.push_str("</svg>");
+    Rendered { svg, layout }
+}
+
+/// One panel's share of the page: its elements (already in drawing order
+/// and in page coordinates), its defs, and where it landed.
+struct PanelOutput {
+    body: String,
+    defs: String,
+    layout: PanelLayout,
 }
 
 struct Element {
@@ -462,8 +622,12 @@ struct Element {
     svg: String,
 }
 
+/// Draws one panel in its own coordinates: (0, 0) to (width, height) is
+/// its cell, placed on the page afterwards.
 struct Renderer<'a> {
-    spec: &'a FigureSpec,
+    spec: &'a PanelSpec,
+    width: f64,
+    height: f64,
     fonts: &'a FontBook,
     opts: RenderOptions,
     elements: Vec<Element>,
@@ -476,10 +640,12 @@ struct Renderer<'a> {
 }
 
 impl<'a> Renderer<'a> {
-    fn new(spec: &'a FigureSpec, fonts: &'a FontBook, opts: RenderOptions) -> Self {
+    fn new(spec: &'a PanelSpec, fonts: &'a FontBook, opts: RenderOptions, width: f64, height: f64) -> Self {
         let blank = AxisMap { log: false, min: 0.0, max: 1.0, p0: 0.0, p1: 1.0 };
         Self {
             spec,
+            width,
+            height,
             fonts,
             opts,
             elements: Vec::new(),
@@ -503,10 +669,6 @@ impl<'a> Renderer<'a> {
     }
 
     fn run(&mut self) {
-        if let Some(message) = &self.spec.placeholder {
-            self.runPlaceholder(message.clone());
-            return;
-        }
         let spec = self.spec;
         let twin = spec.series.iter().any(|s| s.rightAxis && s.kind != SeriesKind::Histogram);
 
@@ -632,8 +794,8 @@ impl<'a> Renderer<'a> {
 
         // Tick labels at the ends of the x axis can overhang the axes; give
         // them room (first pass sizes the axes, second checks the ends).
-        let width = spec.widthPt;
-        let height = spec.heightPt;
+        let width = self.width;
+        let height = self.height;
         for _ in 0..2 {
             let axW = (width - left - right).max(10.0);
             let xm = AxisMap { log: spec.xLog, min: xView.0, max: xView.1, p0: left, p1: left + axW };
@@ -758,7 +920,7 @@ impl<'a> Renderer<'a> {
     fn runPlaceholder(&mut self, message: String) {
         let spec = self.spec;
         let pad = FIGURE_PAD + 4.0;
-        let axes = Rect { x0: pad, y0: pad, x1: (spec.widthPt - pad).max(pad + 10.0), y1: (spec.heightPt - pad).max(pad + 10.0) };
+        let axes = Rect { x0: pad, y0: pad, x1: (self.width - pad).max(pad + 10.0), y1: (self.height - pad).max(pad + 10.0) };
         self.axes = axes;
         self.x = AxisMap { log: false, min: 0.0, max: 1.0, p0: axes.x0, p1: axes.x1 };
         self.y = AxisMap { log: false, min: 0.0, max: 1.0, p0: axes.y1, p1: axes.y0 };
@@ -777,69 +939,70 @@ impl<'a> Renderer<'a> {
         self.push(3.0, false, svg);
     }
 
-    fn finish(self) -> Rendered {
+    /// Sort the elements into drawing order and place the panel on the
+    /// page at `cell`. `index` keeps clip-path ids unique across panels.
+    fn finish(self, index: usize, cell: Rect) -> PanelOutput {
         let spec = self.spec;
-        let (w, h) = (spec.widthPt, spec.heightPt);
         let mut elements = self.elements;
         elements.sort_by(|a, b| a.zorder.total_cmp(&b.zorder));
-        let mut svg = String::with_capacity(elements.iter().map(|e| e.svg.len()).sum::<usize>() + 1024);
-        let (sw, sh) = if self.opts.interactive {
-            (num(w * self.opts.pxPerPt), num(h * self.opts.pxPerPt))
-        } else {
-            (format!("{}pt", num(w)), format!("{}pt", num(h)))
-        };
-        let _ = write!(
-            svg,
-            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="{sw}" height="{sh}" viewBox="0 0 {} {}" font-family="{}">"#,
-            num(w), num(h), esc(&spec.fontFamily)
-        );
+        let clipId = if index == 0 { "axesClip".to_owned() } else { format!("axesClip{index}") };
         let a = self.axes;
-        let _ = write!(
-            svg,
-            r#"<defs><clipPath id="axesClip"><rect x="{}" y="{}" width="{}" height="{}"/></clipPath>{}</defs>"#,
+        let defs = format!(
+            r#"<clipPath id="{clipId}"><rect x="{}" y="{}" width="{}" height="{}"/></clipPath>{}"#,
             num(a.x0), num(a.y0), num(a.width()), num(a.height()), self.defs
         );
-        if !spec.transparent {
-            let _ = write!(svg, r##"<rect width="{}" height="{}" fill="#ffffff"/>"##, num(w), num(h));
+        let (ox, oy) = (cell.x0, cell.y0);
+        let shifted = ox != 0.0 || oy != 0.0;
+        let mut body = String::with_capacity(elements.iter().map(|e| e.svg.len()).sum::<usize>() + 256);
+        if shifted {
+            let _ = write!(body, r#"<g transform="translate({} {})">"#, num(ox), num(oy));
         }
         // Consecutive clipped elements share one clip group.
         let mut inClip = false;
         for e in &elements {
             if e.clip != inClip {
-                svg.push_str(if e.clip { r#"<g clip-path="url(#axesClip)">"# } else { "</g>" });
+                if e.clip {
+                    let _ = write!(body, r#"<g clip-path="url(#{clipId})">"#);
+                } else {
+                    body.push_str("</g>");
+                }
                 inClip = e.clip;
             }
-            svg.push_str(&e.svg);
+            body.push_str(&e.svg);
         }
         if inClip {
-            svg.push_str("</g>");
+            body.push_str("</g>");
         }
-        svg.push_str("</svg>");
+        if shifted {
+            body.push_str("</g>");
+        }
 
+        // The layout is in page pixels.
         let k = self.opts.pxPerPt;
-        let layout = FigureLayout {
-            width: w * k,
-            height: h * k,
-            pxPerPt: k,
-            axes: a.scaled(k),
-            x: self.x.scaled(k),
-            y: self.y.scaled(k),
-            y2: self.y2.map(|m| m.scaled(k)),
+        let place = |r: Rect| Rect { x0: r.x0 + ox, x1: r.x1 + ox, y0: r.y0 + oy, y1: r.y1 + oy }.scaled(k);
+        let horizontal = |m: AxisMap| AxisMap { p0: m.p0 + ox, p1: m.p1 + ox, ..m }.scaled(k);
+        let vertical = |m: AxisMap| AxisMap { p0: m.p0 + oy, p1: m.p1 + oy, ..m }.scaled(k);
+        let layout = PanelLayout {
+            id: spec.id,
+            cell: cell.scaled(k),
+            axes: place(a),
+            x: horizontal(self.x),
+            y: vertical(self.y),
+            y2: self.y2.map(vertical),
             xIsDate: spec.xIsDate,
-            placeholder: spec.placeholder.is_some(),
             hits: self
                 .hits
                 .into_iter()
                 .map(|mut h| {
                     for p in &mut h.poly {
-                        p[0] *= k;
-                        p[1] *= k;
+                        p[0] = (p[0] + ox) * k;
+                        p[1] = (p[1] + oy) * k;
                     }
                     h
                 })
                 .collect(),
         };
-        Rendered { svg, layout }
+        PanelOutput { body, defs, layout }
     }
 
     // ── Axis furniture ───────────────────────────────────────────────
@@ -1394,7 +1557,7 @@ impl<'a> Renderer<'a> {
             self.textSvg(x, y, t, st, INK, 1.0, ha, va, 0.0, "")
         });
         let tag = if self.opts.interactive { r#" data-legend="1""# } else { "" };
-        self.push(5.0, false, format!("<g{tag}>{svg}</g>"));
+        self.push(LEGEND_Z, false, format!("<g{tag}>{svg}</g>"));
         let b = placed.frame;
         self.hits.push(HitRegion {
             kind: "legend",

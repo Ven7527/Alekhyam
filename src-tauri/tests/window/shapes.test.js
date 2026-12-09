@@ -5,11 +5,11 @@
 const UNITS = { sw: [-1, -1], se: [1, -1], ne: [1, 1], nw: [-1, 1] };
 
 test(async (T) => {
-  const shape = async (id) => (await T.state()).doc.shapes.find((s) => s.id === id);
+  const shape = (id) => T.layer(id);
   const centre = (s) => T.frac([s.x + s.w / 2, s.y + s.h / 2]);
   /** A corner handle in page pixels, rotated with the shape. */
   const corner = (s, name) => {
-    const a = T.canvas.geometry().layout.axes;
+    const a = T.panel().axes;
     const [cx, cy] = centre(s);
     const hw = (s.w / 2) * (a.x1 - a.x0);
     const hh = (s.h / 2) * (a.y1 - a.y0);
@@ -55,17 +55,17 @@ test(async (T) => {
   await T.click(centre(hex0));
   await T.drag(corner(hex0, "se"), [corner(hex0, "se")[0] + 50, corner(hex0, "se")[1] + 10], { ctrl: true });
   const hex1 = await shape(6);
-  const a = T.canvas.geometry().layout.axes;
+  const a = T.panel().axes;
   const ratio = (s) => (s.w * (a.x1 - a.x0)) / (s.h * (a.y1 - a.y0));
   T.check(hex1.w > hex0.w, "the hexagon grew");
   T.near(ratio(hex1), ratio(hex0), 0.02, "Ctrl kept its proportions");
 
-  const before = (await T.state()).doc.shapes.length;
+  const before = (await T.layers("shape")).length;
   await T.key("d", { ctrl: true });
-  const shapes = (await T.state()).doc.shapes;
+  const shapes = await T.layers("shape");
   T.equal(shapes.length, before + 1, "Ctrl+D duplicated the hexagon");
   const copy = shapes.find((s) => s.id === selection()?.id);
-  T.check(!!copy && copy.id !== 6 && copy.kind === "hexagon", "the copy is selected");
+  T.check(!!copy && copy.id !== 6 && copy.shape === "hexagon", "the copy is selected");
 
   document.getElementById("stage").focus();
   for (let i = 0; i < 5; i++) await T.key("ArrowRight");

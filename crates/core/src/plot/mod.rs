@@ -8,5 +8,5 @@ pub mod svg;
 pub mod text;
 pub mod ticks;
 
-pub use figure::{render, FigureLayout, FigureSpec, RenderOptions, Rendered};
+pub use figure::{render, FigureLayout, FigureSpec, GridSpec, PanelLayout, PanelPlace, PanelSpec, RenderOptions, Rendered};
 pub use text::FontBook;

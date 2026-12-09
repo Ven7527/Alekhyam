@@ -3,7 +3,7 @@
 // entry, and commit edits with per-field undo coalescing.
 
 import { h } from "../dom.js";
-import { app, editSelected } from "../store.js";
+import { app, editSelected, panelOf } from "../store.js";
 import { prop, iconButton } from "../controls.js";
 import { moveLayer } from "../commands.js";
 
@@ -72,8 +72,9 @@ export function orderRow(b, kind) {
   const position = h("span", { class: "position" });
   const buttons = ARRANGE.map(([to, iconName, tip]) => iconButton(iconName, tip, () => moveLayer(to), { small: true }));
   b.on((e, view) => {
-    const i = view.layers.findIndex((l) => l.kind === kind && l.id === e.id);
-    const n = view.layers.length;
+    const layers = panelOf(view.doc, e.id)?.layers || [];
+    const i = layers.findIndex((l) => l.kind === kind && l.id === e.id);
+    const n = layers.length;
     position.textContent = i < 0 ? "" : `${i + 1} of ${n}`;
     buttons[0].disabled = buttons[1].disabled = i <= 0;
     buttons[2].disabled = buttons[3].disabled = i < 0 || i >= n - 1;

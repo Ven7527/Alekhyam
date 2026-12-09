@@ -133,7 +133,7 @@ export function comparisonPanel(entry) {
         prop("Compare", field("cmpData", (set) => columnPicker({ options: numeric, value: entry.cmpData, allowNone: "(none)", onChange: set }))),
         count,
       ]),
-      section("Metrics", [...metricBlocks, orderRow(b, "comparison")])),
+      section("Metrics", [...metricBlocks, orderRow(b, "metric")])),
     update: b.update,
     structure: () => JSON.stringify(app.view.files.map((f) => f.columns.length)),
   };

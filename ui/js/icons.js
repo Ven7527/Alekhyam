@@ -95,12 +95,26 @@ export function icon(name, extra = "") {
   return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${P[name] || P.rect}</svg>`;
 }
 
-export const KIND_ICON = {
-  series: { line: "line", scatter: "scatter", histogram: "histogram" },
-  fit: "fitCurve",
-  comparison: "compare",
-  refLine: { horizontal: "hLine", vertical: "vLine" },
-  fill: { horizontal: "band", vertical: "vBand" },
-  annotation: "text",
-  shape: (kind) => (P[kind] ? kind : "rect"),
-};
+/** The icon for a layer, from its kind and what it shows. */
+export function layerIcon(kind, e) {
+  switch (kind) {
+    case "series":
+      return e?.plot === "scatter" ? "scatter" : e?.plot === "histogram" ? "histogram" : "line";
+    case "fit":
+      return "fitCurve";
+    case "metric":
+      return "compare";
+    case "refLine":
+      return e?.orientation === "vertical" ? "vLine" : "hLine";
+    case "band":
+      return e?.orientation === "vertical" ? "vBand" : "band";
+    case "text":
+      return "text";
+    case "shape":
+      return P[e?.shape] ? e.shape : "rect";
+    case "image":
+      return "image";
+    default:
+      return "figure";
+  }
+}
