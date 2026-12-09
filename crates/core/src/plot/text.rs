@@ -54,7 +54,42 @@ struct FaceMetrics {
 
 type FaceKey = (String, FontWeight, bool);
 
-/// The system font database plus cached metrics. Cheap to clone.
+/// A font compiled into the app. The figure's default families ship with
+/// it so text is measured, drawn and exported from the same files on every
+/// machine; the window loads these bytes too, so the screen matches.
+pub struct BundledFont {
+    pub family: &'static str,
+    pub bold: bool,
+    pub italic: bool,
+    pub data: &'static [u8],
+}
+
+macro_rules! bundled {
+    ($family:literal, $bold:literal, $italic:literal, $file:literal) => {
+        BundledFont { family: $family, bold: $bold, italic: $italic, data: include_bytes!(concat!("../../fonts/", $file)) }
+    };
+}
+
+pub const BUNDLED_FONTS: &[BundledFont] = &[
+    bundled!("DejaVu Serif", false, false, "DejaVuSerif.ttf"),
+    bundled!("DejaVu Serif", true, false, "DejaVuSerif-Bold.ttf"),
+    bundled!("DejaVu Serif", false, true, "DejaVuSerif-Italic.ttf"),
+    bundled!("DejaVu Serif", true, true, "DejaVuSerif-BoldItalic.ttf"),
+    bundled!("DejaVu Sans", false, false, "DejaVuSans.ttf"),
+    bundled!("DejaVu Sans", true, false, "DejaVuSans-Bold.ttf"),
+    bundled!("DejaVu Sans", false, true, "DejaVuSans-Oblique.ttf"),
+    bundled!("DejaVu Sans", true, true, "DejaVuSans-BoldOblique.ttf"),
+];
+
+fn bundledDatabase() -> Database {
+    let mut db = Database::new();
+    for f in BUNDLED_FONTS {
+        db.load_font_data(f.data.to_vec());
+    }
+    db
+}
+
+/// The font database plus cached metrics. Cheap to clone.
 #[derive(Clone)]
 pub struct FontBook {
     db: Arc<Database>,
@@ -64,8 +99,17 @@ pub struct FontBook {
 }
 
 impl FontBook {
+    /// Only the bundled fonts: identical everywhere, for tests and for
+    /// renders that must not depend on the machine.
+    pub fn bundled() -> Self {
+        Self::fromDatabase(bundledDatabase())
+    }
+
+    /// The bundled fonts, then every system font. The bundled files are
+    /// loaded first so their families always resolve to them, even where
+    /// the system has a different version installed.
     pub fn system() -> Self {
-        let mut db = Database::new();
+        let mut db = bundledDatabase();
         db.load_system_fonts();
         // Inside a Flatpak the host's fonts are mounted here; without them a
         // project could only use the runtime's handful of families.
@@ -451,6 +495,22 @@ fn symbol(name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn everyBundledFaceResolvesToItself() {
+        let fonts = FontBook::bundled();
+        assert_eq!(fonts.families(), ["DejaVu Sans", "DejaVu Serif"]);
+        for f in BUNDLED_FONTS {
+            let weight = if f.bold { FontWeight::Bold } else { FontWeight::Normal };
+            let id = fonts.face(f.family, weight, f.italic).expect(f.family);
+            let face = fonts.db.face(id).unwrap();
+            assert_eq!(face.families[0].0, f.family);
+            assert_eq!(face.weight == Weight::BOLD, f.bold, "{} bold={}", f.family, f.bold);
+            assert_eq!(face.style != Style::Normal, f.italic, "{} italic={}", f.family, f.italic);
+        }
+        let plain = fonts.measure(&RichText::plain("Signal"), &TextStyle::new("DejaVu Serif", 10.0));
+        assert!(plain.width > 20.0 && plain.width < 50.0, "{}", plain.width);
+    }
 
     fn texts(r: &RichText) -> Vec<(&str, bool, bool)> {
         r.runs.iter().map(|x| (x.text.as_str(), x.italic, x.rise > 0.0)).collect()

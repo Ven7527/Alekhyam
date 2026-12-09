@@ -22,6 +22,7 @@ use crate::expr;
 use crate::export::{self, ExportFormat};
 use crate::fit::{self, FitResult};
 use crate::format::formatF;
+use crate::layers::{LayerKind, LayerMove, LayerRef};
 use crate::model::*;
 use crate::plot::figure::{
     self, FigureLayout, FigureSpec, FillSpec, LegendPos, PlotSeries, RefLineSpec, ShapeKind, ShapeSpec,
@@ -108,6 +109,8 @@ pub struct SessionView {
     pub canRedo: bool,
     /// The colour each series row is drawn in (auto colours resolved).
     pub swatches: HashMap<String, String>,
+    /// Every stackable row, back to front, as drawn.
+    pub layers: Vec<LayerRef>,
     pub fits: HashMap<String, FitView>,
     pub comparisons: HashMap<String, Option<ComparisonMetrics>>,
     pub hasView: bool,
@@ -651,6 +654,39 @@ impl Session {
         Some(newId)
     }
 
+    /// Restack a layer as one undoable step. When a series moves, the series
+    /// list is re-sorted to match the stack so the legend reads in drawing
+    /// order; series on automatic colours whose cycle slot would change are
+    /// pinned to the colour they had, so restacking never recolours.
+    pub fn moveLayer(&mut self, layer: LayerRef, to: LayerMove) -> bool {
+        let mut doc = self.doc.clone();
+        if !doc.moveLayer(layer, to) {
+            return false;
+        }
+        if layer.kind == LayerKind::Series {
+            let before = self.swatches();
+            let plotted: Vec<i64> = self.plottedSeries().0.iter().filter_map(|s| s.id).collect();
+            let stack = doc.layerOrder();
+            let rank = |id: i64| stack.iter().position(|r| r.kind == LayerKind::Series && r.id == id);
+            doc.series.sort_by_key(|e| rank(e.id));
+            let mut slot = 0;
+            for (row, e) in doc.series.iter_mut().enumerate() {
+                let index = if plotted.contains(&e.id) {
+                    slot += 1;
+                    slot - 1
+                } else {
+                    row
+                };
+                let was = before.get(&e.id.to_string());
+                if e.color.is_none() && was.is_some_and(|c| *c != cycleColor(index).hex()) {
+                    e.color = was.cloned();
+                }
+            }
+        }
+        self.commit(doc, true, None);
+        true
+    }
+
     pub fn image(&self, id: i64) -> Option<&ImageAsset> {
         self.images.get(&id)
     }
@@ -664,7 +700,7 @@ impl Session {
         let slot = self.doc.comparisons.len() * METRIC_KEYS.len();
         let id = self.allocateId();
         let cfg = |i: usize| MetricConfig { add: false, settings: MetricSettings::forSlot(slot + i) };
-        let entry = ComparisonEntry { id, refData: None, cmpData: None, metrics: Metrics { RMSD: cfg(0), MAE: cfg(1), MSE: cfg(2) } };
+        let entry = ComparisonEntry { id, metrics: Metrics { RMSD: cfg(0), MAE: cfg(1), MSE: cfg(2) }, ..ComparisonEntry::default() };
         self.edit(|d| d.comparisons.push(entry));
         Some(id)
     }
@@ -883,7 +919,7 @@ impl Session {
                 rightAxis: false,
                 smoothWindow: None,
                 bins: 20,
-                zorder: 3.0,
+                zorder: f.zorder,
             });
         }
         (out, skipped, axisNames)
@@ -992,7 +1028,7 @@ impl Session {
                     rotation: 0.0,
                     ha: s.ha.clone(),
                     va: s.va.clone(),
-                    zorder: 4.0,
+                    zorder: c.zorder,
                 });
             }
         }
@@ -1158,6 +1194,7 @@ impl Session {
             canUndo: self.canUndo(),
             canRedo: self.canRedo(),
             swatches: self.swatches(),
+            layers: self.doc.layerOrder(),
             fits: self
                 .doc
                 .fits

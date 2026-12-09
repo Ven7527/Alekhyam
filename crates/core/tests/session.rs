@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use alekhyamCore::export::ExportFormat;
+use alekhyamCore::layers::{LayerKind, LayerMove, LayerRef};
 use alekhyamCore::model::*;
 use alekhyamCore::plot::FontBook;
 use alekhyamCore::session::{Session, ViewOverride, EMPTY_MESSAGE, NO_SERIES_MESSAGE};
@@ -13,7 +14,7 @@ use serde_json::json;
 
 fn fonts() -> FontBook {
     static FONTS: OnceLock<FontBook> = OnceLock::new();
-    FONTS.get_or_init(FontBook::system).clone()
+    FONTS.get_or_init(FontBook::bundled).clone()
 }
 
 struct Dir(PathBuf);
@@ -183,6 +184,35 @@ fn reorderUndoRedoCycle() {
     assert!(s.redo());
     assert_eq!(order(&s), after);
     assert!(!s.redo());
+}
+
+#[test]
+fn restackingSeriesKeepsColoursAndLegendFollows() {
+    let dir = Dir::new("restack");
+    let mut s = sessionWith(&dir, &[("exp.csv", EXP)]);
+    s.addAllColumns().unwrap();
+    let rect = s.addShape("rect", 1.0, None).unwrap();
+    let ids = |s: &Session| s.doc().series.iter().map(|e| e.id).collect::<Vec<_>>();
+    let before = ids(&s);
+    let swatches = s.swatches();
+    let top = *before.last().unwrap();
+    let series = |id| LayerRef { kind: LayerKind::Series, id };
+
+    // The last series goes to the very back: first in the legend, same colour.
+    assert!(s.moveLayer(series(top), LayerMove::Back));
+    assert_eq!(s.doc().layerOrder()[0], series(top));
+    assert_eq!(ids(&s)[0], top, "legend order follows the stack");
+    assert_eq!(s.swatches(), swatches, "no series changed colour");
+    assert_eq!(spec(&s).series[0].id, Some(top));
+
+    // A shape can go behind everything too; one undo step each.
+    assert!(s.moveLayer(LayerRef { kind: LayerKind::Shape, id: rect }, LayerMove::Back));
+    assert_eq!(s.doc().layerOrder()[0].id, rect);
+    assert!(s.undo());
+    assert!(s.undo());
+    assert_eq!(ids(&s), before);
+    assert!(s.doc().series.iter().all(|e| e.color.is_none()), "undo restores automatic colours");
+    assert!(!s.moveLayer(series(9999), LayerMove::Front));
 }
 
 #[test]

@@ -7,8 +7,10 @@ use std::sync::{Mutex, MutexGuard};
 
 use alekhyamCore::export::ExportFormat;
 use alekhyamCore::fit::FitResult;
+use alekhyamCore::layers::{LayerKind, LayerMove, LayerRef};
 use alekhyamCore::model::{Document, FitEntry};
 use alekhyamCore::plot::hover::HoverInfo;
+use alekhyamCore::plot::text::BUNDLED_FONTS;
 use alekhyamCore::session::{RenderResult, Session, SessionView, TablePreview, ViewOverride};
 use alekhyamCore::stats::ColumnStats;
 use serde::Serialize;
@@ -139,6 +141,31 @@ fn openProjectInto(state: &AppState, project: &Path, result: &mut OpenResult) {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BundledFontInfo {
+    family: &'static str,
+    bold: bool,
+    italic: bool,
+}
+
+/// The fonts built into the engine, so the window draws the figure with
+/// exactly the files its text was measured with.
+#[tauri::command]
+pub fn bundledFonts() -> Vec<BundledFontInfo> {
+    BUNDLED_FONTS.iter().map(|f| BundledFontInfo { family: f.family, bold: f.bold, italic: f.italic }).collect()
+}
+
+/// One bundled font file, base64-encoded. WebKitGTK's IPC can hand raw
+/// bodies to JS as a JSON number array, which is several times slower to
+/// pass and decode than a string.
+#[tauri::command]
+pub fn fontData(index: usize) -> Result<String, String> {
+    use base64::Engine;
+    let font = BUNDLED_FONTS.get(index).ok_or("No such font")?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(font.data))
+}
+
 #[tauri::command]
 pub fn bootstrap(state: State<'_, AppState>) -> Bootstrap {
     let startup: Vec<PathBuf> = std::mem::take(&mut *lock(&state.startupPaths));
@@ -241,6 +268,21 @@ pub fn applyPalette(state: State<'_, AppState>, name: String) -> SessionView {
 pub fn addShape(state: State<'_, AppState>, kind: String, aspect: f64, at: Option<(f64, f64)>) -> Result<WithView<i64>, String> {
     let id = lock(&state.session).addShape(&kind, aspect, at)?;
     Ok(WithView { view: state.snapshot(), result: id })
+}
+
+/// Restack a layer: `to` is "front", "back", "forward", "backward" or a
+/// position counted from the back.
+#[tauri::command]
+pub fn moveLayer(state: State<'_, AppState>, kind: String, id: i64, to: Value) -> Result<SessionView, String> {
+    let kind = LayerKind::parse(&kind).ok_or_else(|| format!("Not a layer: {kind}"))?;
+    let to = match &to {
+        Value::String(s) => LayerMove::parse(s),
+        Value::Number(n) => n.as_u64().map(|i| LayerMove::To(i as usize)),
+        _ => None,
+    }
+    .ok_or("Unknown layer move")?;
+    lock(&state.session).moveLayer(LayerRef { kind, id }, to);
+    Ok(state.snapshot())
 }
 
 #[tauri::command]

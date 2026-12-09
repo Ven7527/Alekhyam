@@ -2,24 +2,23 @@
 // Reference lines, bands, text and shapes.
 
 import { h } from "../dom.js";
-import { section, prop, note, textInput, numberInput, slider, segmented, toggle, colorInput, button } from "../controls.js";
-import { binder, setter, LINE_STYLES } from "./common.js";
-import { run } from "../commands.js";
+import { section, prop, note, textInput, numberInput, slider, segmented, toggle, colorInput } from "../controls.js";
+import { binder, setter, orderRow, LINE_STYLES } from "./common.js";
 
 const ORIENT = [{ value: "horizontal", icon: "hLine", label: "Horizontal" }, { value: "vertical", icon: "vLine", label: "Vertical" }];
 
-function common(b, entry) {
+function common(b, entry, kind) {
   const field = (key, make) => b.bind(make(setter(key)), (e) => e[key]);
   return {
     field,
     opacity: (min = 0.05) => prop("Opacity", field("alpha", (set) => slider({ min, max: 1, step: 0.05, decimals: 2, value: entry.alpha, onCommit: set }))),
-    layer: () => prop("Layer", field("zorder", (set) => numberInput({ min: 0, max: 20, step: 1, decimals: 1, onCommit: set })), { tip: "Higher layers draw in front" }),
+    layer: () => orderRow(b, kind),
   };
 }
 
 export function refLinePanel(entry) {
   const b = binder();
-  const { field, opacity, layer } = common(b, entry);
+  const { field, opacity, layer } = common(b, entry, "refLine");
   return {
     el: h("div", {},
       section("Position", [
@@ -39,7 +38,7 @@ export function refLinePanel(entry) {
 
 export function fillPanel(entry) {
   const b = binder();
-  const { field, opacity, layer } = common(b, entry);
+  const { field, opacity, layer } = common(b, entry, "fill");
   return {
     el: h("div", {},
       section("Extent", [
@@ -58,7 +57,7 @@ export function fillPanel(entry) {
 
 export function textPanel(entry) {
   const b = binder();
-  const { field, layer } = common(b, entry);
+  const { field, layer } = common(b, entry, "annotation");
   const text = textInput({ value: entry.text, placeholder: "Text", onCommit: setter("text") });
   b.on((e) => text.set(e.text));
   text.el.classList.add("focusTarget");
@@ -89,7 +88,7 @@ export function textPanel(entry) {
 
 export function shapePanel(entry) {
   const b = binder();
-  const { field, opacity, layer } = common(b, entry);
+  const { field, opacity, layer } = common(b, entry, "shape");
   const isImage = entry.kind === "image";
   const geo = (key, unit) => field(key, (set) => numberInput({ min: 0, max: 1, step: 0.01, decimals: 4, unit, onCommit: set }));
   const fillOn = toggle("", !!entry.fill, (v) => setter("fill")(v ? "#cfe3ff" : null));
@@ -119,7 +118,6 @@ export function shapePanel(entry) {
       section("Arrange", [
         prop("Locked", field("locked", (set) => toggle("", false, set)), { tip: "A locked shape can't be moved on the figure" }),
         layer(),
-        h("div", { class: "row" }, button("Bring to front", () => run("shape.front"), { iconName: "front", cls: "small" }), button("Send to back", () => run("shape.back"), { iconName: "backward", cls: "small" })),
       ])),
     update: b.update,
   };

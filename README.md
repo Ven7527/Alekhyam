@@ -44,6 +44,7 @@ On Linux, also install the WebKitGTK development packages (Debian/Ubuntu: `libwe
 cargo tauri dev            # run from source
 cargo tauri build          # build installers into target/release/bundle/
 cargo test --workspace     # run the test suite
+src-tauri/tests/window/run.sh   # drive the real window through the interaction tests
 ```
 
 No Node.js is needed: the window is plain HTML, CSS and JavaScript modules in `ui/`, served as-is.
@@ -63,7 +64,7 @@ Press **Ctrl+K** to search every command, layer and recent file.
 
 ## The studio
 
-- **Layers & inspector** — one list of everything on the figure; select to edit, drag to reorder, eye to hide, lock to pin a shape. Edits apply live and every change is undoable; a slider drag is one undo step.
+- **Layers & inspector** — one list of everything on the figure, in drawing order (lower rows draw in front); select to edit, drag to restack, eye to hide, lock to pin a shape. Edits apply live and every change is undoable; a slider drag is one undo step.
 - **The figure is the canvas** — drag text, reference lines, metric labels, the legend and shapes (with snapping guides); resize and rotate shapes with handles; click a data point to select its series; hover for values; right-click to add things where you clicked.
 - **Tool strip** — select, pan and zoom-to-rectangle tools, view history, reset view, copy to clipboard, and a live coordinate readout.
 - **Data drawer** — the active file as a table, or per-column statistics, right under the figure.
@@ -100,8 +101,8 @@ Formulas are parsed and evaluated by Alekhyam itself — they can only compute n
 ### Series
 - Mix columns from different files (same number of rows).
 - **Line, Scatter, Histogram**, on the left or a second, right-hand Y axis.
-- Drag layers to change drawing and legend order; **show only this**, **duplicate**, **a series for every column**, and **palettes** to colour everything at once.
-- Per series: colour, line style and width, markers and outlines, opacity, layer (z-order), **error bars**, **rolling average**, **colour by column** (viridis), histogram bins, and a **row filter** such as `y > 0 and x < 5`.
+- Drag layers to restack anything — a shape behind a series, a band in front of it; series also take that order in the legend; **show only this**, **duplicate**, **a series for every column**, and **palettes** to colour everything at once.
+- Per series: colour, line style and width, markers and outlines, opacity, **error bars**, **rolling average**, **colour by column** (viridis), histogram bins, and a **row filter** such as `y > 0 and x < 5`.
 
 ### Axes, style and annotations
 - Title and labels (blank for automatic, `#none` to hide), with math: `m$^2$`, `$\mu$s`, `$x_{max}$`.
@@ -141,6 +142,8 @@ Formulas are parsed and evaluated by Alekhyam itself — they can only compute n
 | Undo / redo | Ctrl+Z / Ctrl+Y |
 | Delete / duplicate selection | Delete / Ctrl+D |
 | Nudge selected shape or text | Arrow keys (Shift = bigger) |
+| Bring forward / send backward | Ctrl+] / Ctrl+[ |
+| Bring to front / send to back | ] / [ |
 | Select / pan / zoom tool, reset view | V / H / Z, 0 |
 | Toggle grid / legend, data table | G / L, Ctrl+J |
 | User guide / all shortcuts | F1 / ? |
@@ -151,7 +154,7 @@ Formulas are parsed and evaluated by Alekhyam itself — they can only compute n
 
 | Part | What it does |
 |---|---|
-| `crates/core` | The engine, in Rust: file loading, the formula language, curve fitting, statistics, the `.plot` format, the editing session with undo, and the figure renderer (SVG; PNG via resvg, PDF via svg2pdf). Fully tested without a window. |
+| `crates/core` | The engine, in Rust: file loading, the formula language, curve fitting, statistics, the `.plot` format, the editing session with undo, and the figure renderer (SVG; PNG via resvg, PDF via svg2pdf). It bundles the DejaVu Serif and Sans fonts, so text is measured and drawn from the same files everywhere, the window included. Fully tested without a window. |
 | `src-tauri` | The desktop shell: native dialogs, live reload, clipboard, settings, and the commands the window calls. |
 | `ui` | The window — a canvas-first studio in plain HTML, CSS and JavaScript modules (no build step). It holds no state of its own: it shows what the engine sends and sends edits back. |
 

@@ -5,7 +5,7 @@ import { h, setChildren, fmtG } from "../dom.js";
 import { invoke } from "../api.js";
 import { app, columnOptions } from "../store.js";
 import { section, prop, note, textInput, numberInput, segmented, toggle, selectInput, columnPicker, colorInput } from "../controls.js";
-import { binder, setter, patch } from "./common.js";
+import { binder, setter, patch, orderRow } from "./common.js";
 import { columnRef, insertSnippet } from "../formula.js";
 
 const FUNCTIONS = ["exp", "log", "sqrt", "sin", "cos", "tan", "abs", "log10", "arctan", "sinh", "cosh", "tanh", "floor", "ceil", "mean"];
@@ -84,6 +84,7 @@ export function fitPanel(entry) {
       prop("Show curve", field("overlay", (set) => toggle("", true, set))),
       prop("Equation", field("showEq", (set) => toggle("In the legend", true, set))),
       prop("Colour", field("color", (set) => colorInput({ value: entry.color, onChange: set }))),
+      orderRow(b, "fit"),
     ]),
   ];
   return { el: h("div", {}, sections), update: b.update, structure: () => JSON.stringify([app.view.fits[entry.id]?.columns || [], app.view.files.map((f) => f.columns.length)]) };
@@ -132,7 +133,7 @@ export function comparisonPanel(entry) {
         prop("Compare", field("cmpData", (set) => columnPicker({ options: numeric, value: entry.cmpData, allowNone: "(none)", onChange: set }))),
         count,
       ]),
-      section("Metrics", metricBlocks)),
+      section("Metrics", [...metricBlocks, orderRow(b, "comparison")])),
     update: b.update,
     structure: () => JSON.stringify(app.view.files.map((f) => f.columns.length)),
   };

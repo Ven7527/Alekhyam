@@ -17,6 +17,7 @@ pub mod color;
 pub mod export;
 pub mod plot;
 pub mod model;
+pub mod layers;
 pub mod project;
 pub mod session;
 

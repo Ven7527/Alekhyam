@@ -86,17 +86,16 @@ async function duplicateSelection() {
   }
 }
 
-function reorderShape(where) {
-  const s = app.selection;
-  if (s?.kind !== "shape") return;
-  edit((d) => {
-    const i = d.shapes.findIndex((e) => e.id === s.id);
-    if (i < 0) return false;
-    const [x] = d.shapes.splice(i, 1);
-    if (where === "front") d.shapes.push(x);
-    else d.shapes.unshift(x);
-  }, { force: true });
+/**
+ * Restack the selected layer. `to` is "front", "back", "forward",
+ * "backward", or a position counted from the back of the stack.
+ */
+export function moveLayer(to, layer = app.selection) {
+  if (!layer || !(layer.kind in LISTS)) return;
+  return call("moveLayer", { kind: layer.kind, id: layer.id, to }).catch((e) => toast(String(e), "error"));
 }
+
+const isLayer = () => !!app.selection && app.selection.kind in LISTS;
 
 const toggleUi = (key) => edit((d) => void (d.ui[key] = !d.ui[key]), { force: true });
 
@@ -143,8 +142,10 @@ export const COMMANDS = [
   { id: "edit.delete", title: "Delete selection", group: "Edit", keys: "Delete", icon: "trash", enabled: () => !!app.selection, run: deleteSelection },
   { id: "edit.duplicate", title: "Duplicate selection", group: "Edit", keys: "Ctrl+D", icon: "copy", enabled: () => !!app.selection && app.selection.kind !== "comparison", run: duplicateSelection },
   { id: "edit.deselect", title: "Select the figure", group: "Edit", keys: "Escape", icon: "figure", run: () => select(null) },
-  { id: "shape.front", title: "Bring shape to front", group: "Edit", keys: "]", icon: "front", enabled: () => app.selection?.kind === "shape", run: () => reorderShape("front") },
-  { id: "shape.back", title: "Send shape to back", group: "Edit", keys: "[", icon: "backward", enabled: () => app.selection?.kind === "shape", run: () => reorderShape("back") },
+  { id: "layer.front", title: "Bring to front", group: "Arrange", keys: "]", icon: "toFront", enabled: isLayer, run: () => moveLayer("front") },
+  { id: "layer.forward", title: "Bring forward", group: "Arrange", keys: "Ctrl+]", icon: "forwardOne", enabled: isLayer, run: () => moveLayer("forward") },
+  { id: "layer.backward", title: "Send backward", group: "Arrange", keys: "Ctrl+[", icon: "backwardOne", enabled: isLayer, run: () => moveLayer("backward") },
+  { id: "layer.back", title: "Send to back", group: "Arrange", keys: "[", icon: "toBack", enabled: isLayer, run: () => moveLayer("back") },
 
   { id: "add.series", title: "Add series", group: "Add", icon: "line", enabled: hasData, run: () => addAndSelect("series", "addSeries") },
   { id: "add.allColumns", title: "Add a series for every column", group: "Add", icon: "layers", enabled: hasData, run: async () => {
@@ -252,7 +253,7 @@ function matches(e, keys) {
 }
 
 export function installShortcuts(isTyping) {
-  const extra = [{ keys: "Ctrl+Shift+Z", id: "edit.redo" }, { keys: "Backspace", id: "edit.delete" }, { keys: "PageUp", id: "shape.front" }, { keys: "PageDown", id: "shape.back" }, { keys: "Home", id: "view.reset" }];
+  const extra = [{ keys: "Ctrl+Shift+Z", id: "edit.redo" }, { keys: "Backspace", id: "edit.delete" }, { keys: "PageUp", id: "layer.forward" }, { keys: "PageDown", id: "layer.backward" }, { keys: "Home", id: "view.reset" }];
   document.addEventListener("keydown", (e) => {
     if (document.querySelector(".backdrop")) return;
     const typing = isTyping(e);

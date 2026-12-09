@@ -12,6 +12,7 @@ import { buildDrawer } from "./drawer.js";
 import { buildInspector } from "./inspector/index.js";
 import { installShortcuts, reportOpen } from "./commands.js";
 import { showSplash } from "./splash.js";
+import { loadBundledFonts } from "./fonts.js";
 
 const systemDark = matchMedia("(prefers-color-scheme: dark)");
 function applyTheme() {
@@ -23,7 +24,8 @@ async function start() {
   installTooltips();
   setToastHook(toast);
   showSplash();
-  const boot = await invoke("bootstrap");
+  // Fonts load while the splash plays; the first figure needs them.
+  const [boot] = await Promise.all([invoke("bootstrap"), loadBundledFonts()]);
   Object.assign(app, { settings: boot.settings, fonts: boot.fonts, palettes: boot.palettes, version: boot.version });
   applyTheme();
   systemDark.addEventListener("change", applyTheme);

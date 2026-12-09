@@ -19,15 +19,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # WebKitGTK and friends for the Tauri shell; DejaVu so text metrics in
-      # the rendering tests match a typical desktop.
+      # WebKitGTK and friends for the Tauri shell, and a virtual display for
+      # the window tests. The figure fonts are bundled, so none are needed.
       - name: System libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
             libjavascriptcoregtk-4.1-dev librsvg2-dev libxdo-dev libssl-dev \
-            fonts-dejavu-core
+            xvfb
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -42,3 +42,7 @@ jobs:
       # The window driver is only built by developers; keep it compiling.
       - name: Check dev driver
         run: cargo check -p alekhyam --features dev-driver --locked
+
+      # Drive the real window through the interaction chains.
+      - name: Window tests
+        run: xvfb-run -a src-tauri/tests/window/run.sh

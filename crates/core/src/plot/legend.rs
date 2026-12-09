@@ -1,6 +1,9 @@
 //! Legend layout and drawing, with matplotlib's spacing (in font-size units)
-//! and its `best` placement: try the standard spots in order and take the
-//! first that covers no data, else the one covering the least.
+//! and a `best` placement in the spirit of matplotlib's: try the standard
+//! spots in order and take the first that hides nothing. Data points, the
+//! segments joining them, and boxes of text and shapes all count against a
+//! spot. When every standard spot hides something, a finer grid of
+//! positions is searched for a clearer one.
 
 use std::fmt::Write;
 
@@ -28,6 +31,54 @@ pub struct LegendEntry {
     pub handle: LegendHandle,
 }
 
+/// What the legend should avoid covering, in pixels.
+#[derive(Default)]
+pub struct Obstacles {
+    pub points: Vec<(f64, f64)>,
+    pub segments: Vec<((f64, f64), (f64, f64))>,
+    pub boxes: Vec<Rect>,
+}
+
+/// A box hiding text or a shape is worse than one hiding a few points.
+const BOX_WEIGHT: usize = 5;
+/// Positions per side of the fallback search grid.
+const GRID_STEPS: usize = 9;
+
+impl Obstacles {
+    fn badness(&self, r: &Rect) -> usize {
+        let inside = |(x, y): (f64, f64)| x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1;
+        let points = self.points.iter().filter(|p| inside(**p)).count();
+        let segments = self.segments.iter().filter(|(a, b)| !inside(*a) && !inside(*b) && segmentCrosses(*a, *b, r)).count();
+        let boxes = self.boxes.iter().filter(|b| b.x0 < r.x1 && b.x1 > r.x0 && b.y0 < r.y1 && b.y1 > r.y0).count();
+        points + segments + BOX_WEIGHT * boxes
+    }
+}
+
+/// Whether a segment with both ends outside `r` passes through it
+/// (Liang–Barsky clipping).
+fn segmentCrosses((x0, y0): (f64, f64), (x1, y1): (f64, f64), r: &Rect) -> bool {
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+    for (p, q) in [(-dx, x0 - r.x0), (dx, r.x1 - x0), (-dy, y0 - r.y0), (dy, r.y1 - y0)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+            if t0 > t1 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 pub struct PlacedLegend {
     pub frame: Rect,
     /// One rectangle per entry (handle + label), for click-to-toggle.
@@ -41,7 +92,7 @@ pub fn layout(
     entries: &[LegendEntry],
     axes: Rect,
     pos: &LegendPos,
-    data: &[(f64, f64)],
+    avoid: &Obstacles,
 ) -> PlacedLegend {
     let style = TextStyle::new(family, size);
     let exts: Vec<_> = entries.iter().map(|e| fonts.measure(&RichText::parse(&e.label), &style)).collect();
@@ -72,14 +123,30 @@ pub fn layout(
         LegendPos::Named(name) if name == "best" => {
             const ORDER: [&str; 9] =
                 ["upper right", "upper left", "lower left", "lower right", "center right", "center left", "lower center", "upper center", "center"];
+            let bad = |(x, y): (f64, f64)| avoid.badness(&Rect { x0: x, y0: y, x1: x + w, y1: y + h });
             let mut best = (usize::MAX, at(ORDER[0]));
             for code in ORDER {
-                let (x, y) = at(code);
-                let bad = data.iter().filter(|(px, py)| *px >= x && *px <= x + w && *py >= y && *py <= y + h).count();
-                if bad < best.0 {
-                    best = (bad, (x, y));
-                    if bad == 0 {
+                let spot = at(code);
+                let b = bad(spot);
+                if b < best.0 {
+                    best = (b, spot);
+                    if b == 0 {
                         break;
+                    }
+                }
+            }
+            if best.0 > 0 {
+                // Nothing standard is clear; look between the standard spots.
+                let (l, r) = (axes.x0 + pad, (axes.x1 - pad - w).max(axes.x0 + pad));
+                let (t, b) = (axes.y0 + pad, (axes.y1 - pad - h).max(axes.y0 + pad));
+                let step = |a: f64, z: f64, i: usize| a + (z - a) * i as f64 / (GRID_STEPS - 1) as f64;
+                for j in 0..GRID_STEPS {
+                    for i in 0..GRID_STEPS {
+                        let spot = (step(l, r, i), step(t, b, j));
+                        let score = bad(spot);
+                        if score < best.0 {
+                            best = (score, spot);
+                        }
                     }
                 }
             }
@@ -172,5 +239,64 @@ fn markerSvg(m: Marker, cx: f64, cy: f64, size: f64, color: Rgba, alpha: f64, ed
         format!(r#"<path d="{}" fill="{}" fill-opacity="{}"{e}/>"#, p.d, color.hex(), num(alpha))
     } else {
         format!(r#"<path d="{}" fill="none" stroke="{}" stroke-opacity="{}" stroke-width="1.4"/>"#, p.d, color.hex(), num(alpha))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AXES: Rect = Rect { x0: 0.0, y0: 0.0, x1: 400.0, y1: 300.0 };
+
+    fn entries() -> Vec<LegendEntry> {
+        let line = LegendHandle::Line { color: Rgba::BLACK, alpha: 1.0, width: 1.0, style: "-".into(), marker: None, edge: false, errorBar: false };
+        vec![LegendEntry { seriesId: Some(1), label: "signal".into(), handle: line }]
+    }
+
+    fn place(avoid: &Obstacles) -> Rect {
+        let fonts = FontBook::bundled();
+        layout(&fonts, "DejaVu Sans", 10.0, &entries(), AXES, &LegendPos::Named("best".into()), avoid).frame
+    }
+
+    #[test]
+    fn segmentsThatPassThroughCount() {
+        let r = Rect { x0: 10.0, y0: 10.0, x1: 20.0, y1: 20.0 };
+        assert!(segmentCrosses((0.0, 15.0), (30.0, 15.0), &r));
+        assert!(segmentCrosses((0.0, 0.0), (30.0, 30.0), &r));
+        assert!(!segmentCrosses((0.0, 0.0), (30.0, 0.0), &r));
+        assert!(!segmentCrosses((0.0, 25.0), (5.0, 30.0), &r));
+    }
+
+    #[test]
+    fn aSparseLineThroughTheCornerMovesTheLegend() {
+        // Two points outside the corner, joined by a line straight through it.
+        let (a, b) = ((300.0, 0.0), (400.0, 40.0));
+        let avoid = Obstacles { points: vec![a, b], segments: vec![(a, b)], boxes: vec![] };
+        let upperRight = Rect { x0: 330.0, y0: 5.0, x1: 395.0, y1: 25.0 };
+        assert!(avoid.badness(&upperRight) > 0, "points alone would not notice");
+        let f = place(&avoid);
+        assert_eq!(avoid.badness(&f), 0);
+        assert!(f.x0 < 100.0, "upper left is clear: {f:?}");
+    }
+
+    #[test]
+    fn textAndShapesAreAvoided() {
+        let avoid = Obstacles { boxes: vec![Rect { x0: 200.0, y0: 0.0, x1: 400.0, y1: 80.0 }], ..Default::default() };
+        let f = place(&avoid);
+        assert_eq!(avoid.badness(&f), 0);
+    }
+
+    #[test]
+    fn aGapBetweenStandardSpotsIsFound() {
+        // Every standard spot is covered by a box; a band down the middle
+        // of the left half is the only clear area.
+        let boxes = vec![
+            Rect { x0: 0.0, y0: 0.0, x1: 60.0, y1: 300.0 },
+            Rect { x0: 180.0, y0: 0.0, x1: 400.0, y1: 300.0 },
+        ];
+        let avoid = Obstacles { boxes, ..Default::default() };
+        let f = place(&avoid);
+        assert_eq!(avoid.badness(&f), 0, "{f:?}");
+        assert!(f.x0 >= 60.0 && f.x1 <= 180.0);
     }
 }
