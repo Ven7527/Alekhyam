@@ -879,6 +879,49 @@ impl Default for Grid {
     }
 }
 
+/// Automatic panel labels: `style` is a pattern such as "(a)", "a)", "A"
+/// where the letter stands for the panel's place in reading order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelLabelStyle {
+    #[serde(deserialize_with = "lenientBool")]
+    pub show: bool,
+    #[serde(deserialize_with = "lenientString")]
+    pub style: String,
+    #[serde(deserialize_with = "lenientBool")]
+    pub bold: bool,
+    #[serde(deserialize_with = "lenientF64")]
+    pub size: f64,
+    /// Inside the axes' top-left corner rather than above it.
+    #[serde(deserialize_with = "lenientBool")]
+    pub inside: bool,
+}
+
+impl Default for PanelLabelStyle {
+    fn default() -> Self {
+        Self { show: true, style: "(a)".into(), bold: true, size: 12.0, inside: false }
+    }
+}
+
+impl PanelLabelStyle {
+    /// The label of the `index`-th panel: a, b, … z, aa, ab, …
+    pub fn format(&self, index: usize) -> String {
+        let upper = self.style.contains('A');
+        let mut n = index;
+        let mut letters = String::new();
+        loop {
+            let c = (b'a' + (n % 26) as u8) as char;
+            letters.insert(0, if upper { c.to_ascii_uppercase() } else { c });
+            if n < 26 {
+                break;
+            }
+            n = n / 26 - 1;
+        }
+        let pattern = if self.style.contains('a') || upper { self.style.clone() } else { "(a)".into() };
+        pattern.replacen(if upper { 'A' } else { 'a' }, &letters, 1)
+    }
+}
+
 /// Axes that move together: `axis` is "x" or "y".
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -894,6 +937,8 @@ pub struct Document {
     pub formatVersion: u32,
     pub page: Page,
     pub grid: Grid,
+    /// How panels are lettered when there are several.
+    pub panelLabels: PanelLabelStyle,
     /// In reading order, which drives automatic panel labels.
     pub panels: Vec<Panel>,
     pub links: Vec<AxisLink>,
@@ -908,6 +953,7 @@ impl Default for Document {
             formatVersion: FORMAT_VERSION,
             page: Page::default(),
             grid: Grid::default(),
+            panelLabels: PanelLabelStyle::default(),
             panels: vec![Panel::default()],
             links: Vec::new(),
             overlay: Vec::new(),
@@ -949,14 +995,40 @@ impl Document {
         self.panels.iter().find(|p| p.id == id)
     }
 
-    /// The panel new layers go to. One panel for now; with several, the
-    /// window will say which is active.
-    pub fn activePanel(&self) -> &Panel {
-        &self.panels[0]
+    /// A panel by id, or the first one if there is no such panel.
+    pub fn panelOrFirst(&self, id: i64) -> &Panel {
+        self.panels.iter().find(|p| p.id == id).unwrap_or(&self.panels[0])
     }
 
-    pub fn activePanelMut(&mut self) -> &mut Panel {
-        &mut self.panels[0]
+    pub fn panelOrFirstMut(&mut self, id: i64) -> &mut Panel {
+        let i = self.panels.iter().position(|p| p.id == id).unwrap_or(0);
+        &mut self.panels[i]
+    }
+
+    /// Grid panels (not insets) in reading order: row by row, left to right.
+    pub fn cellPanels(&self) -> Vec<&Panel> {
+        let mut cells: Vec<(usize, usize, &Panel)> = self
+            .panels
+            .iter()
+            .filter_map(|p| if let Placement::Cell(c) = p.place { Some((c.row, c.col, p)) } else { None })
+            .collect();
+        cells.sort_by_key(|(r, c, _)| (*r, *c));
+        cells.into_iter().map(|(_, _, p)| p).collect()
+    }
+
+    /// The label a panel shows, if any: its own, or the next letter in
+    /// reading order when the figure has more than one grid panel.
+    pub fn panelLabel(&self, id: i64) -> Option<String> {
+        let panel = self.panel(id)?;
+        if let Some(own) = &panel.label {
+            return (!own.trim().is_empty()).then(|| own.clone());
+        }
+        let cells = self.cellPanels();
+        if !self.panelLabels.show || cells.len() < 2 {
+            return None;
+        }
+        let index = cells.iter().position(|p| p.id == id)?;
+        Some(self.panelLabels.format(index))
     }
 
     pub fn seriesCount(&self) -> usize {
@@ -990,6 +1062,7 @@ impl Document {
             formatVersion: FORMAT_VERSION,
             page,
             grid,
+            panelLabels: serde_json::from_value(field("panelLabels")).unwrap_or_default(),
             panels,
             links: serde_json::from_value(field("links")).unwrap_or_default(),
             overlay: layersFrom(value.get("overlay"), &mut skipped),
@@ -1052,5 +1125,27 @@ mod tests {
         assert_eq!(skipped, 0);
         assert_eq!(back, doc);
         assert_eq!(back.ids().collect::<Vec<_>>(), [1, 4, 5, 9]);
+    }
+
+    #[test]
+    fn panelLabelsFollowReadingOrder() {
+        let mut d = Document::default();
+        assert_eq!(d.panelLabel(d.panels[0].id), None, "a lone panel has no label");
+        d.panels = (0..4)
+            .map(|i| Panel { id: 10 + i as i64, place: Placement::Cell(CellPlace { row: 1 - i / 2, col: i % 2, ..Default::default() }), ..Default::default() })
+            .collect();
+        // Panels 12 and 13 are in row 0, so they read first.
+        assert_eq!(d.panelLabel(12).as_deref(), Some("(a)"));
+        assert_eq!(d.panelLabel(13).as_deref(), Some("(b)"));
+        assert_eq!(d.panelLabel(10).as_deref(), Some("(c)"));
+        d.panels[0].label = Some("main".into());
+        d.panels[1].label = Some(" ".into());
+        assert_eq!(d.panelLabel(10).as_deref(), Some("main"));
+        assert_eq!(d.panelLabel(11), None, "a blank label hides it");
+        d.panelLabels.style = "A".into();
+        assert_eq!(d.panelLabel(13).as_deref(), Some("B"));
+        assert_eq!(PanelLabelStyle::default().format(27), "(ab)");
+        d.panelLabels.show = false;
+        assert_eq!(d.panelLabel(12), None);
     }
 }

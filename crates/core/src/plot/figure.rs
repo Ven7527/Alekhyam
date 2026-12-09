@@ -229,10 +229,23 @@ impl FigureSpec {
 /// One set of axes and what is drawn on them, fully resolved. Each item's
 /// `zorder` is its place in the drawing order; the grid and axes frame sit
 /// below every layer and the legend above.
+/// A panel's label, "(a)" and so on, at its top-left corner.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PanelLabel {
+    pub text: String,
+    pub size: f64,
+    pub bold: bool,
+    /// Inside the axes' top-left corner rather than above it.
+    pub inside: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct PanelSpec {
     pub id: i64,
     pub place: PanelPlace,
+    pub label: Option<PanelLabel>,
+    /// Shown in the middle of a panel with nothing to draw (screen only).
+    pub emptyHint: Option<String>,
     pub title: String,
     pub xLabel: String,
     pub yLabel: String,
@@ -273,6 +286,8 @@ impl PanelSpec {
         Self {
             id,
             place: PanelPlace::Cell { row: 0, col: 0, rowSpan: 1, colSpan: 1 },
+            label: None,
+            emptyHint: None,
             title: String::new(),
             xLabel: String::new(),
             yLabel: String::new(),
@@ -527,6 +542,44 @@ fn validLimits(lim: Option<(f64, f64)>, log: bool) -> Option<(f64, f64)> {
 /// Drawn after every layer, whatever the stack holds.
 const LEGEND_Z: f64 = 1e12;
 
+/// Space between a panel's cell and its axes, in pt.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Margins {
+    pub left: f64,
+    pub right: f64,
+    pub top: f64,
+    pub bottom: f64,
+}
+
+/// The layout solver: every panel in a grid column gets the widest left
+/// and right margins of the panels starting or ending there, and every
+/// row the tallest top and bottom ones, so the axes line up across the
+/// page as matplotlib's constrained layout does. Insets keep their own.
+fn alignedMargins(spec: &FigureSpec, measured: &[Margins]) -> Vec<Option<Margins>> {
+    let (rows, cols) = (spec.grid.rows.max(1), spec.grid.cols.max(1));
+    let span = |p: &PanelSpec| match p.place {
+        PanelPlace::Cell { row, col, rowSpan, colSpan } => {
+            let (r0, c0) = (row.min(rows - 1), col.min(cols - 1));
+            Some((r0, c0, (r0 + rowSpan.max(1)).min(rows) - 1, (c0 + colSpan.max(1)).min(cols) - 1))
+        }
+        PanelPlace::Inset { .. } => None,
+    };
+    let (mut left, mut right) = (vec![0.0f64; cols], vec![0.0f64; cols]);
+    let (mut top, mut bottom) = (vec![0.0f64; rows], vec![0.0f64; rows]);
+    for (p, m) in spec.panels.iter().zip(measured) {
+        if let Some((r0, c0, r1, c1)) = span(p) {
+            left[c0] = left[c0].max(m.left);
+            right[c1] = right[c1].max(m.right);
+            top[r0] = top[r0].max(m.top);
+            bottom[r1] = bottom[r1].max(m.bottom);
+        }
+    }
+    spec.panels
+        .iter()
+        .map(|p| span(p).map(|(r0, c0, r1, c1)| Margins { left: left[c0], right: right[c1], top: top[r0], bottom: bottom[r1] }))
+        .collect()
+}
+
 /// Cell rectangles (pt) for each panel: grid cells first, then insets
 /// inside their hosts.
 pub fn panelCells(spec: &FigureSpec) -> Vec<Rect> {
@@ -590,8 +643,28 @@ pub fn render(spec: &FigureSpec, fonts: &FontBook, opts: RenderOptions) -> Rende
         body += &out.body;
         layout.panels.push(out.layout);
     } else {
-        for (i, (p, cell)) in spec.panels.iter().zip(panelCells(spec)).enumerate() {
+        let cells = panelCells(spec);
+        // Measure every panel first, then draw each with its row's and
+        // column's margins. A lone panel keeps its own.
+        let forced = if spec.panels.len() > 1 {
+            let measured: Vec<Margins> = spec
+                .panels
+                .iter()
+                .zip(&cells)
+                .map(|(p, cell)| {
+                    let mut r = Renderer::new(p, fonts, opts, cell.width(), cell.height());
+                    r.measureOnly = true;
+                    r.run();
+                    r.measured
+                })
+                .collect();
+            alignedMargins(spec, &measured)
+        } else {
+            vec![None]
+        };
+        for (i, ((p, cell), force)) in spec.panels.iter().zip(cells).zip(forced).enumerate() {
             let mut r = Renderer::new(p, fonts, opts, cell.width(), cell.height());
+            r.forced = force;
             r.run();
             let out = r.finish(i, cell);
             defs += &out.defs;
@@ -628,6 +701,11 @@ struct Renderer<'a> {
     spec: &'a PanelSpec,
     width: f64,
     height: f64,
+    /// Margins to use at least (the layout solver's), and those the panel
+    /// asked for on its own; with `measureOnly` the run stops there.
+    forced: Option<Margins>,
+    measured: Margins,
+    measureOnly: bool,
     fonts: &'a FontBook,
     opts: RenderOptions,
     elements: Vec<Element>,
@@ -646,6 +724,9 @@ impl<'a> Renderer<'a> {
             spec,
             width,
             height,
+            forced: None,
+            measured: Margins::default(),
+            measureOnly: false,
             fonts,
             opts,
             elements: Vec::new(),
@@ -778,6 +859,15 @@ impl<'a> Renderer<'a> {
         if let Some(e) = yOffsetExt {
             topBlock = topBlock.max(e.height() + 3.0);
         }
+        let label = spec.label.as_ref().map(|l| {
+            let text = RichText::parse(&l.text);
+            let style = TextStyle { weight: if l.bold { FontWeight::Bold } else { FontWeight::Normal }, ..self.style(l.size) };
+            let ext = self.fonts.measure(&text, &style);
+            (l.inside, text, style, ext)
+        });
+        if let Some((false, _, _, ext)) = &label {
+            topBlock = topBlock.max(ext.height() + 2.0);
+        }
         top += topBlock;
         let mut bottom = FIGURE_PAD + TICK_PAD + xLabelBlock;
         let mut belowTicks = 0.0f64;
@@ -811,11 +901,35 @@ impl<'a> Renderer<'a> {
             }
         }
 
+        self.measured = Margins { left, right, top, bottom };
+        if self.measureOnly {
+            return;
+        }
+        if let Some(f) = self.forced {
+            left = left.max(f.left);
+            right = right.max(f.right);
+            top = top.max(f.top);
+            bottom = bottom.max(f.bottom);
+        }
+        // In a cell too small for its decorations, squeeze the margins so
+        // the axes keep some size and stay inside the cell (labels may then
+        // overlap, which beats spilling into the neighbouring panel).
+        let squeeze = |a: &mut f64, b: &mut f64, room: f64| {
+            let keep = (room * 0.3).min(40.0);
+            if *a + *b > room - keep && *a + *b > 0.0 {
+                let k = ((room - keep) / (*a + *b)).max(0.0);
+                *a *= k;
+                *b *= k;
+            }
+        };
+        squeeze(&mut left, &mut right, self.width);
+        squeeze(&mut top, &mut bottom, self.height);
+
         let mut axes = Rect {
             x0: left,
             y0: top,
-            x1: (width - right).max(left + 10.0),
-            y1: (height - bottom).max(top + 10.0),
+            x1: (width - right).max(left + 1.0),
+            y1: (height - bottom).max(top + 1.0),
         };
         if let Some(r) = spec.boxAspect.filter(|r| r.is_finite() && *r > 0.0) {
             let (w, h) = (axes.width(), axes.height());
@@ -895,6 +1009,20 @@ impl<'a> Renderer<'a> {
             labels += &self.textSvg(axes.x1, axes.y0 - 3.0, t, &yStyle, INK, 1.0, "right", "bottom", 0.0, "");
         }
         self.push(3.0, false, labels);
+        if let Some((inside, text, style, _)) = &label {
+            // Outside sits in the cell's top-left corner, above the tick
+            // labels; inside tucks into the axes and draws over the data.
+            let pad = 0.4 * style.size;
+            let (x, y, z) = if *inside { (axes.x0 + pad, axes.y0 + pad, LEGEND_Z - 1.0) } else { (FIGURE_PAD, FIGURE_PAD, 3.0) };
+            let svg = self.textSvg(x, y, text, style, INK, 1.0, "left", "top", 0.0, "");
+            self.push(z, false, svg);
+        }
+        if let (Some(hint), true) = (&spec.emptyHint, self.opts.interactive) {
+            let svg = self.textSvg(
+                (axes.x0 + axes.x1) / 2.0, (axes.y0 + axes.y1) / 2.0, &RichText::plain(hint), &self.style(11.0), INK, 0.45, "center", "center", 0.0, "",
+            );
+            self.push(3.0, false, svg);
+        }
 
         // ── Artists ──────────────────────────────────────────────────
         for f in &spec.fills {

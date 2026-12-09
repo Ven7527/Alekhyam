@@ -270,6 +270,50 @@ pub fn addShape(state: State<'_, AppState>, kind: String, aspect: f64, at: Optio
     Ok(WithView { view: state.snapshot(), result: id })
 }
 
+/// The panel new layers go to.
+#[tauri::command]
+pub fn setActivePanel(state: State<'_, AppState>, id: i64) {
+    lock(&state.session).setActivePanel(id);
+}
+
+/// Rows × columns with optional relative sizes; see `Session::setLayout`.
+#[tauri::command]
+pub fn setLayout(state: State<'_, AppState>, rows: usize, cols: usize, rowRatios: Vec<f64>, colRatios: Vec<f64>) -> SessionView {
+    lock(&state.session).setLayout(rows, cols, rowRatios, colRatios);
+    state.snapshot()
+}
+
+#[tauri::command]
+pub fn splitPanel(state: State<'_, AppState>, id: i64, below: bool) -> WithView<Option<i64>> {
+    let newId = lock(&state.session).splitPanel(id, below);
+    WithView { view: state.snapshot(), result: newId }
+}
+
+#[tauri::command]
+pub fn addInset(state: State<'_, AppState>, host: i64) -> WithView<Option<i64>> {
+    let id = lock(&state.session).addInset(host);
+    WithView { view: state.snapshot(), result: id }
+}
+
+#[tauri::command]
+pub fn deletePanel(state: State<'_, AppState>, id: i64) -> SessionView {
+    lock(&state.session).deletePanel(id);
+    state.snapshot()
+}
+
+#[tauri::command]
+pub fn duplicatePanel(state: State<'_, AppState>, id: i64, withLayers: bool) -> WithView<Option<i64>> {
+    let newId = lock(&state.session).duplicatePanel(id, withLayers);
+    WithView { view: state.snapshot(), result: newId }
+}
+
+/// Move a layer into another panel, at `index` in its stack (front if none).
+#[tauri::command]
+pub fn moveLayerToPanel(state: State<'_, AppState>, id: i64, panel: i64, index: Option<usize>) -> SessionView {
+    lock(&state.session).moveLayerToPanel(id, panel, index);
+    state.snapshot()
+}
+
 /// Restack a layer: `to` is "front", "back", "forward", "backward" or a
 /// position counted from the back.
 #[tauri::command]
@@ -399,6 +443,9 @@ pub struct ExportRequest {
     transparent: bool,
     widthPx: f64,
     heightPx: f64,
+    /// Export only this panel, alone on the page.
+    #[serde(default)]
+    panel: Option<i64>,
 }
 
 /// Save the figure. Relative names land in the last-used folder (or home),
@@ -416,7 +463,12 @@ pub fn exportPlot(app: AppHandle, state: State<'_, AppState>, request: ExportReq
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "plot".into());
         path.set_file_name(format!("{stem}.{}", format.extension()));
     }
-    let bytes = lock(&state.session).exportFigure(request.widthPx, request.heightPx, request.transparent, format, request.dpi)?;
+    let session = lock(&state.session);
+    let bytes = match request.panel {
+        Some(panel) => session.exportPanel(panel, request.widthPx, request.heightPx, request.transparent, format, request.dpi)?,
+        None => session.exportFigure(request.widthPx, request.heightPx, request.transparent, format, request.dpi)?,
+    };
+    drop(session);
     alekhyamCore::project::writeAtomically(&path, &bytes)?;
     state.updateSettings(|s| {
         s.exportDpi = request.dpi;
