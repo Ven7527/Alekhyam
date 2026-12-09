@@ -3,7 +3,7 @@
 // palette, the Add menu and keyboard shortcuts all read from here.
 
 import { invoke } from "./api.js";
-import { app, call, edit, select, selected, setTool, updateSettings, toast, hasData, requestRender, LISTS, byId } from "./store.js";
+import { app, call, edit, select, selected, setTool, updateSettings, toast, hasData, requestRender, byId, activePanel, layersOf, panelOf, figureSettings, setFigureSetting } from "./store.js";
 import { alertError, message, confirm } from "./overlays.js";
 import { figureSize, axesAspect, resetView, forgetView } from "./canvas.js";
 import { openExport } from "./dialogs/export.js";
@@ -35,21 +35,21 @@ async function guarded(fn) {
   }
 }
 
-/** Add a row and select it. */
-function addRow(kind, row) {
+/** Add a layer to the active panel (in front of the rest) and select it. */
+export function addLayer(kind, row) {
   return edit((d) => {
-    d[LISTS[kind]].push({ id: 0, show: true, ...row });
+    activePanel(d).layers.push({ kind, id: 0, show: true, ...row });
   }, { force: true }).then(() => {
-    const list = app.view.doc[LISTS[kind]];
+    const list = layersOf(kind);
     select(kind, list[list.length - 1].id);
   });
 }
 
 async function addAndSelect(kind, command, args = {}) {
   try {
-    const before = new Set(app.view.doc[LISTS[kind]].map((e) => e.id));
+    const before = new Set(layersOf(kind).map((e) => e.id));
     await call(command, args);
-    const added = app.view.doc[LISTS[kind]].find((e) => !before.has(e.id));
+    const added = layersOf(kind).find((e) => !before.has(e.id));
     if (added) select(kind, added.id);
   } catch (e) {
     toast(String(e), "error");
@@ -60,27 +60,27 @@ function deleteSelection() {
   const s = app.selection;
   if (!s) return;
   edit((d) => {
-    const list = LISTS[s.kind];
-    const n = d[list].length;
-    d[list] = d[list].filter((e) => e.id !== s.id);
-    return d[list].length !== n;
+    const p = panelOf(d, s.id);
+    if (!p) return false;
+    p.layers = p.layers.filter((e) => e.id !== s.id);
   }, { force: true });
   select(null);
 }
 
 async function duplicateSelection() {
   const s = app.selection;
-  if (s?.kind === "shape") {
+  if (s?.kind === "shape" || s?.kind === "image") {
     const id = await call("duplicateShape", { id: s.id });
-    if (id) select("shape", id);
-  } else if (s && s.kind !== "comparison") {
-    const list = LISTS[s.kind];
+    if (id) select(s.kind, id);
+  } else if (s && s.kind !== "metric") {
+    // The copy goes just in front of the original.
     await edit((d) => {
-      const i = d[list].findIndex((e) => e.id === s.id);
+      const p = panelOf(d, s.id);
+      const i = p ? p.layers.findIndex((e) => e.id === s.id) : -1;
       if (i < 0) return false;
-      d[list].splice(i + 1, 0, { ...structuredClone(d[list][i]), id: 0 });
+      p.layers.splice(i + 1, 0, { ...structuredClone(p.layers[i]), id: 0 });
     }, { force: true });
-    const rows = app.view.doc[list];
+    const rows = panelOf(app.view.doc, s.id)?.layers || [];
     const i = rows.findIndex((e) => e.id === s.id);
     if (rows[i + 1]) select(s.kind, rows[i + 1].id);
   }
@@ -91,13 +91,13 @@ async function duplicateSelection() {
  * "backward", or a position counted from the back of the stack.
  */
 export function moveLayer(to, layer = app.selection) {
-  if (!layer || !(layer.kind in LISTS)) return;
-  return call("moveLayer", { kind: layer.kind, id: layer.id, to }).catch((e) => toast(String(e), "error"));
+  if (!layer) return;
+  return call("moveLayer", { id: layer.id, to }).catch((e) => toast(String(e), "error"));
 }
 
-const isLayer = () => !!app.selection && app.selection.kind in LISTS;
+const isLayer = () => !!app.selection;
 
-const toggleUi = (key) => edit((d) => void (d.ui[key] = !d.ui[key]), { force: true });
+const toggleUi = (key) => edit((d) => setFigureSetting(d, key, !figureSettings(d)[key]), { force: true });
 
 /**
  * @typedef {{id: string, title: string, group: string, keys?: string, icon?: string,
@@ -140,7 +140,7 @@ export const COMMANDS = [
   { id: "edit.undo", title: "Undo", group: "Edit", keys: "Ctrl+Z", icon: "undo", enabled: () => app.view?.canUndo, run: () => call("undo") },
   { id: "edit.redo", title: "Redo", group: "Edit", keys: "Ctrl+Y", icon: "redo", enabled: () => app.view?.canRedo, run: () => call("redo") },
   { id: "edit.delete", title: "Delete selection", group: "Edit", keys: "Delete", icon: "trash", enabled: () => !!app.selection, run: deleteSelection },
-  { id: "edit.duplicate", title: "Duplicate selection", group: "Edit", keys: "Ctrl+D", icon: "copy", enabled: () => !!app.selection && app.selection.kind !== "comparison", run: duplicateSelection },
+  { id: "edit.duplicate", title: "Duplicate selection", group: "Edit", keys: "Ctrl+D", icon: "copy", enabled: () => !!app.selection && app.selection.kind !== "metric", run: duplicateSelection },
   { id: "edit.deselect", title: "Select the figure", group: "Edit", keys: "Escape", icon: "figure", run: () => select(null) },
   { id: "layer.front", title: "Bring to front", group: "Arrange", keys: "]", icon: "toFront", enabled: isLayer, run: () => moveLayer("front") },
   { id: "layer.forward", title: "Bring forward", group: "Arrange", keys: "Ctrl+]", icon: "forwardOne", enabled: isLayer, run: () => moveLayer("forward") },
@@ -156,14 +156,14 @@ export const COMMANDS = [
     }
   } },
   { id: "add.fit", title: "Add curve fit", group: "Add", icon: "fitCurve", enabled: hasData, run: () => addAndSelect("fit", "addFit") },
-  { id: "add.comparison", title: "Add comparison", group: "Add", icon: "compare", enabled: hasData, run: () => addAndSelect("comparison", "addComparison") },
-  { id: "add.hLine", title: "Add horizontal line", group: "Add", icon: "hLine", enabled: hasData, run: () => addRow("refLine", { orientation: "horizontal", position: 0, color: null, linestyle: "--", linewidth: 1.5, alpha: 0.8, zorder: 2 }) },
-  { id: "add.vLine", title: "Add vertical line", group: "Add", icon: "vLine", enabled: hasData, run: () => addRow("refLine", { orientation: "vertical", position: 0, color: null, linestyle: "--", linewidth: 1.5, alpha: 0.8, zorder: 2 }) },
-  { id: "add.hBand", title: "Add horizontal band", group: "Add", icon: "band", enabled: hasData, run: () => addRow("fill", { orientation: "horizontal", start: 0, end: 1, color: null, alpha: 0.2, legendLabel: "", zorder: 1 }) },
-  { id: "add.vBand", title: "Add vertical band", group: "Add", icon: "vBand", enabled: hasData, run: () => addRow("fill", { orientation: "vertical", start: 0, end: 1, color: null, alpha: 0.2, legendLabel: "", zorder: 1 }) },
-  { id: "add.text", title: "Add text", group: "Add", icon: "text", enabled: hasData, run: () => addRow("annotation", { text: "Text", coordType: "axes", x: 0.5, y: 0.5, fontSize: 12, fontWeight: "normal", color: "#000000", rotation: 0, ha: "center", va: "center", zorder: 4 }).then(() => document.dispatchEvent(new CustomEvent("focus-inspector"))) },
+  { id: "add.comparison", title: "Add comparison", group: "Add", icon: "compare", enabled: hasData, run: () => addAndSelect("metric", "addComparison") },
+  { id: "add.hLine", title: "Add horizontal line", group: "Add", icon: "hLine", enabled: hasData, run: () => addLayer("refLine", { orientation: "horizontal", position: 0 }) },
+  { id: "add.vLine", title: "Add vertical line", group: "Add", icon: "vLine", enabled: hasData, run: () => addLayer("refLine", { orientation: "vertical", position: 0 }) },
+  { id: "add.hBand", title: "Add horizontal band", group: "Add", icon: "band", enabled: hasData, run: () => addLayer("band", { orientation: "horizontal", start: 0, end: 1 }) },
+  { id: "add.vBand", title: "Add vertical band", group: "Add", icon: "vBand", enabled: hasData, run: () => addLayer("band", { orientation: "vertical", start: 0, end: 1 }) },
+  { id: "add.text", title: "Add text", group: "Add", icon: "text", enabled: hasData, run: () => addLayer("text", { text: "Text" }).then(() => document.dispatchEvent(new CustomEvent("focus-inspector"))) },
   ...SHAPES.map(([kind, title]) => ({ id: `add.shape.${kind}`, title: `Add ${title.toLowerCase()}`, group: "Add", icon: kind, enabled: hasData, run: () => addAndSelect("shape", "addShape", { kind, aspect: axesAspect(), at: null }) })),
-  { id: "add.image", title: "Add image…", group: "Add", icon: "image", enabled: hasData, run: () => addAndSelect("shape", "importImage", { aspect: axesAspect() }) },
+  { id: "add.image", title: "Add image…", group: "Add", icon: "image", enabled: hasData, run: () => addAndSelect("image", "importImage", { aspect: axesAspect() }) },
 
   { id: "view.select", title: "Select tool", group: "View", keys: "V", icon: "cursor", run: () => setTool("select") },
   { id: "view.pan", title: "Pan tool", group: "View", keys: "H", icon: "hand", run: () => setTool("pan") },

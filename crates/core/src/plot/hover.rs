@@ -22,25 +22,28 @@ pub struct HoverInfo {
     pub seriesId: Option<i64>,
 }
 
-/// Nearest (x, y) point of any line/scatter series within the radius, or
-/// None. Points that do not map to the screen (NaN, ≤ 0 on a log axis) are
-/// skipped individually rather than disqualifying their whole series.
+/// Nearest (x, y) point of any line/scatter series within the radius, in
+/// the panel whose axes the cursor is over, or None. Points that do not map
+/// to the screen (NaN, ≤ 0 on a log axis) are skipped individually rather
+/// than disqualifying their whole series.
 pub fn nearest(spec: &FigureSpec, layout: &FigureLayout, px: f64, py: f64) -> Option<HoverInfo> {
-    let a = layout.axes;
-    if layout.placeholder || px < a.x0 || px > a.x1 || py < a.y0 || py > a.y1 {
+    if layout.placeholder {
         return None;
     }
+    let inside = |a: &super::figure::Rect| px >= a.x0 && px <= a.x1 && py >= a.y0 && py <= a.y1;
+    // Later panels (insets) sit on top of earlier ones.
+    let (panel, pl) = spec.panels.iter().zip(&layout.panels).rev().find(|(_, pl)| inside(&pl.axes))?;
     let mut best: Option<(f64, HoverInfo)> = None;
-    for s in spec.series.iter().filter(|s| s.kind != SeriesKind::Histogram) {
-        let ym = if s.rightAxis { layout.y2.unwrap_or(layout.y) } else { layout.y };
+    for s in panel.series.iter().filter(|s| s.kind != SeriesKind::Histogram) {
+        let ym = if s.rightAxis { pl.y2.unwrap_or(pl.y) } else { pl.y };
         for (&x, &y) in s.x.iter().zip(&s.y) {
-            let (sx, sy) = (layout.x.toPixel(x), ym.toPixel(y));
+            let (sx, sy) = (pl.x.toPixel(x), ym.toPixel(y));
             if !sx.is_finite() || !sy.is_finite() {
                 continue;
             }
             let d2 = (sx - px).powi(2) + (sy - py).powi(2);
             if d2 <= HOVER_RADIUS_PX * HOVER_RADIUS_PX && best.as_ref().is_none_or(|(b, _)| d2 < *b) {
-                let xText = if spec.xIsDate { dates::formatTimestamp(x, dates::allMidnight(&[x])) } else { formatG(x, 4) };
+                let xText = if panel.xIsDate { dates::formatTimestamp(x, dates::allMidnight(&[x])) } else { formatG(x, 4) };
                 best = Some((
                     d2,
                     HoverInfo { px: sx, py: sy, color: s.color.hex(), label: s.label.clone(), xText, yText: formatG(y, 4), seriesId: s.id },

@@ -3,7 +3,7 @@
 // are built once per selection and refreshed as the document changes.
 
 import { h, setChildren, mathText } from "../dom.js";
-import { icon, KIND_ICON } from "../icons.js";
+import { icon, layerIcon } from "../icons.js";
 import { app, on, selected, entryName, hasData } from "../store.js";
 import { iconButton } from "../controls.js";
 import { run } from "../commands.js";
@@ -12,8 +12,8 @@ import { seriesPanel } from "./series.js";
 import { fitPanel, comparisonPanel } from "./analysis.js";
 import { refLinePanel, fillPanel, textPanel, shapePanel } from "./elements.js";
 
-const TITLES = { series: "Series", fit: "Curve fit", comparison: "Comparison", refLine: "Reference line", fill: "Band", annotation: "Text", shape: "Shape" };
-const PANELS = { series: seriesPanel, fit: fitPanel, comparison: comparisonPanel, refLine: refLinePanel, fill: fillPanel, annotation: textPanel, shape: shapePanel };
+const TITLES = { series: "Series", fit: "Curve fit", metric: "Comparison", refLine: "Reference line", band: "Band", text: "Text", shape: "Shape", image: "Image" };
+const PANELS = { series: seriesPanel, fit: fitPanel, metric: comparisonPanel, refLine: refLinePanel, band: fillPanel, text: textPanel, shape: shapePanel, image: shapePanel };
 
 export function buildInspector() {
   const glyph = h("div", { class: "glyph" });
@@ -40,13 +40,11 @@ export function buildInspector() {
       setChildren(body, panel.el);
       body.scrollTop = scroll;
       setChildren(actions, s
-        ? [s.kind !== "comparison" ? iconButton("copy", "Duplicate", () => run("edit.duplicate"), { keys: "Ctrl+D", small: true }) : null,
+        ? [s.kind !== "metric" ? iconButton("copy", "Duplicate", () => run("edit.duplicate"), { keys: "Ctrl+D", small: true }) : null,
             iconButton("trash", "Delete", () => run("edit.delete"), { keys: "Del", small: true })]
         : []);
     }
-    const g = s && entry ? KIND_ICON[s.kind] : "figure";
-    const iconName = typeof g === "string" ? g : typeof g === "function" ? g(entry.kind) : g[entry.kind] || g[entry.orientation];
-    glyph.innerHTML = icon(iconName);
+    glyph.innerHTML = icon(s && entry ? layerIcon(s.kind, entry) : "figure");
     glyph.style.color = s?.kind === "series" ? app.view.swatches[entry.id] || "" : "";
     kind.textContent = s && entry ? TITLES[s.kind] : "Figure";
     setChildren(name, s && entry ? mathText(entryName(s.kind, entry)) : app.view.projectName || "Axes, labels & layout");

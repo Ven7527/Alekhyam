@@ -85,6 +85,7 @@ fn oldProjectsStillLookTheSame() {
                 }
             }
             let share = differing as f64 / (gw * gh) as f64;
+            eprintln!("{name}: {:.3}% of pixels differ", share * 100.0);
             if share > MAX_DIFFERING {
                 writeDiff(&name, &actualPng, gw, gh, &diff);
                 failures.push(format!("{name}: {:.2}% of pixels differ", share * 100.0));

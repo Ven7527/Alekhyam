@@ -1,55 +1,29 @@
-//! The editable document: every row in every table of the side panel plus the
-//! axis/label settings. It serialises to exactly the keys the Python app
-//! wrote into `.plot` files, and every field has an appearance-preserving
-//! default so older or hand-edited files keep loading.
+//! The editable document, format 2: a figure made of panels, each holding
+//! an ordered list of layers.
+//!
+//! ```text
+//! Document ─ page (size, font) ─ grid ─ panels[] ─ axes, legend, layers[]
+//! ```
+//!
+//! A layer's place in its panel's list is its drawing order (first drawn
+//! first, at the back); there is no separate z-order. Loaded data belongs to
+//! the session, not to a panel, so any panel can plot any column. Format 1
+//! files (the Python app and the first Rust version) are read by
+//! [`crate::legacy`] and upgraded.
+//!
+//! Every field has a default and numbers are read leniently, so partial or
+//! hand-edited files load; a layer that cannot be read is skipped and
+//! counted rather than failing the whole file.
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::lenient::*;
+
+pub const FORMAT_VERSION: u32 = 2;
 
 /// A column reference: (file label, column name). Serialised as a 2-array.
 pub type ColumnSpec = (String, String);
-
-/// Accept numbers, numeric strings, and booleans for numeric fields — the
-/// project and template files are plain JSON people do edit by hand.
-fn lenientF64<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
-    match Value::deserialize(d)? {
-        Value::Number(n) => n.as_f64().ok_or_else(|| serde::de::Error::custom("bad number")),
-        Value::String(s) => s.trim().parse().map_err(|_| serde::de::Error::custom(format!("'{s}' is not a number"))),
-        Value::Bool(b) => Ok(if b { 1.0 } else { 0.0 }),
-        other => Err(serde::de::Error::custom(format!("expected a number, got {other}"))),
-    }
-}
-
-fn lenientI64<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
-    lenientF64(d).map(|v| v as i64)
-}
-
-fn lenientBool<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
-    match Value::deserialize(d)? {
-        Value::Bool(b) => Ok(b),
-        Value::Number(n) => Ok(n.as_f64().unwrap_or(0.0) != 0.0),
-        Value::String(s) => Ok(matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes")),
-        Value::Null => Ok(false),
-        other => Err(serde::de::Error::custom(format!("expected true/false, got {other}"))),
-    }
-}
-
-/// A `null` colour means "automatic"; anything unparseable is kept as-is
-/// and resolved (or ignored) at draw time.
-fn lenientOptString<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    Ok(match Value::deserialize(d)? {
-        Value::String(s) if !s.is_empty() => Some(s),
-        _ => None,
-    })
-}
-
-fn lenientString<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    Ok(match Value::deserialize(d)? {
-        Value::String(s) => s,
-        Value::Null => String::new(),
-        other => other.to_string(),
-    })
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,260 +50,6 @@ pub enum CoordType {
     Data,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SeriesEntry {
-    #[serde(deserialize_with = "lenientI64")]
-    pub id: i64,
-    #[serde(deserialize_with = "lenientBool")]
-    pub show: bool,
-    pub xData: Option<ColumnSpec>,
-    pub yData: Option<ColumnSpec>,
-    pub kind: SeriesKind,
-    #[serde(deserialize_with = "lenientOptString")]
-    pub marker: Option<String>,
-    #[serde(deserialize_with = "lenientString")]
-    pub linestyle: String,
-    #[serde(deserialize_with = "lenientOptString")]
-    pub color: Option<String>,
-    #[serde(deserialize_with = "lenientF64")]
-    pub linewidth: f64,
-    #[serde(deserialize_with = "lenientF64")]
-    pub scatterSize: f64,
-    #[serde(deserialize_with = "lenientF64")]
-    pub alpha: f64,
-    #[serde(deserialize_with = "lenientString")]
-    pub legendLabel: String,
-    #[serde(deserialize_with = "lenientBool")]
-    pub markerEdge: bool,
-    #[serde(deserialize_with = "lenientBool")]
-    pub useRightAxis: bool,
-    pub errData: Option<ColumnSpec>,
-    #[serde(deserialize_with = "lenientBool")]
-    pub smoothing: bool,
-    #[serde(deserialize_with = "lenientF64")]
-    pub smoothWindow: f64,
-    #[serde(deserialize_with = "lenientF64")]
-    pub bins: f64,
-    #[serde(deserialize_with = "lenientString")]
-    pub filterExpr: String,
-    pub colorByCol: Option<ColumnSpec>,
-    #[serde(deserialize_with = "lenientF64")]
-    pub zorder: f64,
-}
-
-impl Default for SeriesEntry {
-    fn default() -> Self {
-        Self {
-            id: 0,
-            show: true,
-            xData: None,
-            yData: None,
-            kind: SeriesKind::Line,
-            marker: None,
-            linestyle: "-".into(),
-            color: None,
-            linewidth: 2.5,
-            scatterSize: 60.0,
-            alpha: 0.9,
-            legendLabel: String::new(),
-            markerEdge: true,
-            useRightAxis: false,
-            errData: None,
-            smoothing: false,
-            smoothWindow: 10.0,
-            bins: 20.0,
-            filterExpr: String::new(),
-            colorByCol: None,
-            zorder: 3.0,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct RefLineEntry {
-    #[serde(deserialize_with = "lenientI64")]
-    pub id: i64,
-    #[serde(deserialize_with = "lenientBool")]
-    pub show: bool,
-    pub orientation: Orientation,
-    #[serde(deserialize_with = "lenientF64")]
-    pub position: f64,
-    #[serde(deserialize_with = "lenientOptString")]
-    pub color: Option<String>,
-    #[serde(deserialize_with = "lenientString")]
-    pub linestyle: String,
-    #[serde(deserialize_with = "lenientF64")]
-    pub linewidth: f64,
-    #[serde(deserialize_with = "lenientF64")]
-    pub alpha: f64,
-    #[serde(deserialize_with = "lenientF64")]
-    pub zorder: f64,
-}
-
-impl Default for RefLineEntry {
-    fn default() -> Self {
-        Self {
-            id: 0,
-            show: true,
-            orientation: Orientation::Horizontal,
-            position: 0.0,
-            color: None,
-            linestyle: "--".into(),
-            linewidth: 1.5,
-            alpha: 0.8,
-            zorder: 2.0,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct FillEntry {
-    #[serde(deserialize_with = "lenientI64")]
-    pub id: i64,
-    #[serde(deserialize_with = "lenientBool")]
-    pub show: bool,
-    pub orientation: Orientation,
-    #[serde(deserialize_with = "lenientF64")]
-    pub start: f64,
-    #[serde(deserialize_with = "lenientF64")]
-    pub end: f64,
-    #[serde(deserialize_with = "lenientOptString")]
-    pub color: Option<String>,
-    #[serde(deserialize_with = "lenientF64")]
-    pub alpha: f64,
-    #[serde(deserialize_with = "lenientString")]
-    pub legendLabel: String,
-    #[serde(deserialize_with = "lenientF64")]
-    pub zorder: f64,
-}
-
-impl Default for FillEntry {
-    fn default() -> Self {
-        Self {
-            id: 0,
-            show: true,
-            orientation: Orientation::Horizontal,
-            start: 0.0,
-            end: 1.0,
-            color: None,
-            alpha: 0.2,
-            legendLabel: String::new(),
-            zorder: 1.0,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AnnotationEntry {
-    #[serde(deserialize_with = "lenientI64")]
-    pub id: i64,
-    #[serde(deserialize_with = "lenientBool")]
-    pub show: bool,
-    #[serde(deserialize_with = "lenientString")]
-    pub text: String,
-    pub coordType: CoordType,
-    #[serde(deserialize_with = "lenientF64")]
-    pub x: f64,
-    #[serde(deserialize_with = "lenientF64")]
-    pub y: f64,
-    #[serde(deserialize_with = "lenientF64")]
-    pub fontSize: f64,
-    #[serde(deserialize_with = "lenientString")]
-    pub fontWeight: String,
-    #[serde(deserialize_with = "lenientString")]
-    pub color: String,
-    #[serde(deserialize_with = "lenientF64")]
-    pub rotation: f64,
-    #[serde(deserialize_with = "lenientString")]
-    pub ha: String,
-    #[serde(deserialize_with = "lenientString")]
-    pub va: String,
-    #[serde(deserialize_with = "lenientF64")]
-    pub zorder: f64,
-}
-
-impl Default for AnnotationEntry {
-    fn default() -> Self {
-        Self {
-            id: 0,
-            show: true,
-            text: String::new(),
-            coordType: CoordType::Axes,
-            x: 0.5,
-            y: 0.5,
-            fontSize: 12.0,
-            fontWeight: "normal".into(),
-            color: "#000000".into(),
-            rotation: 0.0,
-            ha: "center".into(),
-            va: "center".into(),
-            zorder: 4.0,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ShapeEntry {
-    #[serde(deserialize_with = "lenientI64")]
-    pub id: i64,
-    #[serde(deserialize_with = "lenientString")]
-    pub kind: String,
-    #[serde(deserialize_with = "lenientBool")]
-    pub show: bool,
-    #[serde(deserialize_with = "lenientF64")]
-    pub x: f64,
-    #[serde(deserialize_with = "lenientF64")]
-    pub y: f64,
-    #[serde(deserialize_with = "lenientF64")]
-    pub w: f64,
-    #[serde(deserialize_with = "lenientF64")]
-    pub h: f64,
-    #[serde(deserialize_with = "lenientF64")]
-    pub angle: f64,
-    #[serde(deserialize_with = "lenientBool")]
-    pub locked: bool,
-    #[serde(deserialize_with = "lenientOptString")]
-    pub color: Option<String>,
-    #[serde(deserialize_with = "lenientOptString")]
-    pub fill: Option<String>,
-    #[serde(deserialize_with = "lenientF64")]
-    pub alpha: f64,
-    #[serde(deserialize_with = "lenientF64")]
-    pub linewidth: f64,
-    pub imageId: Option<i64>,
-    #[serde(deserialize_with = "lenientOptString")]
-    pub path: Option<String>,
-    #[serde(deserialize_with = "lenientF64")]
-    pub zorder: f64,
-}
-
-impl Default for ShapeEntry {
-    fn default() -> Self {
-        Self {
-            id: 0,
-            kind: "rect".into(),
-            show: true,
-            x: 0.32,
-            y: 0.45,
-            w: 0.2,
-            h: 0.2,
-            angle: 0.0,
-            locked: false,
-            color: Some("#e4572e".into()),
-            fill: None,
-            alpha: 1.0,
-            linewidth: 2.0,
-            imageId: None,
-            path: None,
-            zorder: 5.0,
-        }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -416,65 +136,458 @@ impl Metrics {
     }
 }
 
+
+// ── Layers ───────────────────────────────────────────────────────────
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct ComparisonEntry {
+pub struct SeriesLayer {
     #[serde(deserialize_with = "lenientI64")]
     pub id: i64,
-    pub refData: Option<ColumnSpec>,
-    pub cmpData: Option<ColumnSpec>,
-    pub metrics: Metrics,
-    /// Stacking of the metric labels; text sits at 4 by default.
+    #[serde(deserialize_with = "lenientString")]
+    pub name: String,
+    #[serde(deserialize_with = "lenientBool")]
+    pub show: bool,
+    #[serde(deserialize_with = "lenientBool")]
+    pub locked: bool,
+    pub xData: Option<ColumnSpec>,
+    pub yData: Option<ColumnSpec>,
+    /// Line, scatter or histogram.
+    pub plot: SeriesKind,
+    #[serde(deserialize_with = "lenientOptString")]
+    pub marker: Option<String>,
+    #[serde(deserialize_with = "lenientString")]
+    pub linestyle: String,
+    #[serde(deserialize_with = "lenientOptString")]
+    pub color: Option<String>,
     #[serde(deserialize_with = "lenientF64")]
-    pub zorder: f64,
+    pub linewidth: f64,
+    #[serde(deserialize_with = "lenientF64")]
+    pub scatterSize: f64,
+    #[serde(deserialize_with = "lenientF64")]
+    pub alpha: f64,
+    #[serde(deserialize_with = "lenientString")]
+    pub legendLabel: String,
+    #[serde(deserialize_with = "lenientBool")]
+    pub markerEdge: bool,
+    #[serde(deserialize_with = "lenientBool")]
+    pub useRightAxis: bool,
+    pub errData: Option<ColumnSpec>,
+    #[serde(deserialize_with = "lenientBool")]
+    pub smoothing: bool,
+    #[serde(deserialize_with = "lenientF64")]
+    pub smoothWindow: f64,
+    #[serde(deserialize_with = "lenientF64")]
+    pub bins: f64,
+    #[serde(deserialize_with = "lenientString")]
+    pub filterExpr: String,
+    pub colorByCol: Option<ColumnSpec>,
 }
 
-impl Default for ComparisonEntry {
+impl Default for SeriesLayer {
     fn default() -> Self {
-        Self { id: 0, refData: None, cmpData: None, metrics: Metrics::default(), zorder: 4.0 }
+        Self {
+            id: 0,
+            name: String::new(),
+            show: true,
+            locked: false,
+            xData: None,
+            yData: None,
+            plot: SeriesKind::Line,
+            marker: None,
+            linestyle: "-".into(),
+            color: None,
+            linewidth: 2.5,
+            scatterSize: 60.0,
+            alpha: 0.9,
+            legendLabel: String::new(),
+            markerEdge: true,
+            useRightAxis: false,
+            errData: None,
+            smoothing: false,
+            smoothWindow: 10.0,
+            bins: 20.0,
+            filterExpr: String::new(),
+            colorByCol: None,
+        }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct FitEntry {
+pub struct FitLayer {
     #[serde(deserialize_with = "lenientI64")]
     pub id: i64,
+    #[serde(deserialize_with = "lenientString")]
+    pub name: String,
+    #[serde(deserialize_with = "lenientBool")]
+    pub show: bool,
+    #[serde(deserialize_with = "lenientBool")]
+    pub locked: bool,
     pub xData: Option<ColumnSpec>,
     pub yData: Option<ColumnSpec>,
     #[serde(deserialize_with = "lenientString")]
     pub model: String,
     #[serde(deserialize_with = "lenientString")]
     pub p0: String,
+    /// Draw the fitted curve on the figure.
     #[serde(deserialize_with = "lenientBool")]
     pub overlay: bool,
     #[serde(deserialize_with = "lenientBool")]
     pub showEq: bool,
     #[serde(deserialize_with = "lenientOptString")]
     pub color: Option<String>,
-    /// Stacking of the fitted curve; series sit at 3 by default.
-    #[serde(deserialize_with = "lenientF64")]
-    pub zorder: f64,
 }
 
-impl Default for FitEntry {
+impl Default for FitLayer {
     fn default() -> Self {
-        Self { id: 0, xData: None, yData: None, model: String::new(), p0: String::new(), overlay: true, showEq: true, color: None, zorder: 3.0 }
+        Self {
+            id: 0,
+            name: String::new(),
+            show: true,
+            locked: false,
+            xData: None,
+            yData: None,
+            model: String::new(),
+            p0: String::new(),
+            overlay: true,
+            showEq: true,
+            color: None,
+        }
     }
 }
 
-/// Axis, label, font, legend and grid settings — the "template".
+/// A comparison of two columns and the metric labels it puts on the figure.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct UiSettings {
+pub struct MetricLayer {
+    #[serde(deserialize_with = "lenientI64")]
+    pub id: i64,
     #[serde(deserialize_with = "lenientString")]
-    pub version: String,
+    pub name: String,
+    #[serde(deserialize_with = "lenientBool")]
+    pub show: bool,
+    #[serde(deserialize_with = "lenientBool")]
+    pub locked: bool,
+    pub refData: Option<ColumnSpec>,
+    pub cmpData: Option<ColumnSpec>,
+    pub metrics: Metrics,
+}
+
+impl Default for MetricLayer {
+    fn default() -> Self {
+        Self { id: 0, name: String::new(), show: true, locked: false, refData: None, cmpData: None, metrics: Metrics::default() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RefLineLayer {
+    #[serde(deserialize_with = "lenientI64")]
+    pub id: i64,
+    #[serde(deserialize_with = "lenientString")]
+    pub name: String,
+    #[serde(deserialize_with = "lenientBool")]
+    pub show: bool,
+    #[serde(deserialize_with = "lenientBool")]
+    pub locked: bool,
+    pub orientation: Orientation,
+    #[serde(deserialize_with = "lenientF64")]
+    pub position: f64,
+    #[serde(deserialize_with = "lenientOptString")]
+    pub color: Option<String>,
+    #[serde(deserialize_with = "lenientString")]
+    pub linestyle: String,
+    #[serde(deserialize_with = "lenientF64")]
+    pub linewidth: f64,
+    #[serde(deserialize_with = "lenientF64")]
+    pub alpha: f64,
+}
+
+impl Default for RefLineLayer {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            name: String::new(),
+            show: true,
+            locked: false,
+            orientation: Orientation::Horizontal,
+            position: 0.0,
+            color: None,
+            linestyle: "--".into(),
+            linewidth: 1.5,
+            alpha: 0.8,
+        }
+    }
+}
+
+/// A shaded band between two values on one axis.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BandLayer {
+    #[serde(deserialize_with = "lenientI64")]
+    pub id: i64,
+    #[serde(deserialize_with = "lenientString")]
+    pub name: String,
+    #[serde(deserialize_with = "lenientBool")]
+    pub show: bool,
+    #[serde(deserialize_with = "lenientBool")]
+    pub locked: bool,
+    pub orientation: Orientation,
+    #[serde(deserialize_with = "lenientF64")]
+    pub start: f64,
+    #[serde(deserialize_with = "lenientF64")]
+    pub end: f64,
+    #[serde(deserialize_with = "lenientOptString")]
+    pub color: Option<String>,
+    #[serde(deserialize_with = "lenientF64")]
+    pub alpha: f64,
+    #[serde(deserialize_with = "lenientString")]
+    pub legendLabel: String,
+}
+
+impl Default for BandLayer {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            name: String::new(),
+            show: true,
+            locked: false,
+            orientation: Orientation::Horizontal,
+            start: 0.0,
+            end: 1.0,
+            color: None,
+            alpha: 0.2,
+            legendLabel: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextLayer {
+    #[serde(deserialize_with = "lenientI64")]
+    pub id: i64,
+    #[serde(deserialize_with = "lenientString")]
+    pub name: String,
+    #[serde(deserialize_with = "lenientBool")]
+    pub show: bool,
+    #[serde(deserialize_with = "lenientBool")]
+    pub locked: bool,
+    #[serde(deserialize_with = "lenientString")]
+    pub text: String,
+    pub coordType: CoordType,
+    #[serde(deserialize_with = "lenientF64")]
+    pub x: f64,
+    #[serde(deserialize_with = "lenientF64")]
+    pub y: f64,
+    #[serde(deserialize_with = "lenientF64")]
+    pub fontSize: f64,
+    #[serde(deserialize_with = "lenientString")]
+    pub fontWeight: String,
+    #[serde(deserialize_with = "lenientString")]
+    pub color: String,
+    #[serde(deserialize_with = "lenientF64")]
+    pub rotation: f64,
+    #[serde(deserialize_with = "lenientString")]
+    pub ha: String,
+    #[serde(deserialize_with = "lenientString")]
+    pub va: String,
+}
+
+impl Default for TextLayer {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            name: String::new(),
+            show: true,
+            locked: false,
+            text: String::new(),
+            coordType: CoordType::Axes,
+            x: 0.5,
+            y: 0.5,
+            fontSize: 12.0,
+            fontWeight: "normal".into(),
+            color: "#000000".into(),
+            rotation: 0.0,
+            ha: "center".into(),
+            va: "center".into(),
+        }
+    }
+}
+
+/// A drawn shape, placed in axes fractions (0–1 across the plot area).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShapeLayer {
+    #[serde(deserialize_with = "lenientI64")]
+    pub id: i64,
+    #[serde(deserialize_with = "lenientString")]
+    pub name: String,
+    #[serde(deserialize_with = "lenientBool")]
+    pub show: bool,
+    #[serde(deserialize_with = "lenientBool")]
+    pub locked: bool,
+    /// rect, roundrect, ellipse, triangle, pentagon, hexagon or star.
+    #[serde(deserialize_with = "lenientString")]
+    pub shape: String,
+    #[serde(deserialize_with = "lenientF64")]
+    pub x: f64,
+    #[serde(deserialize_with = "lenientF64")]
+    pub y: f64,
+    #[serde(deserialize_with = "lenientF64")]
+    pub w: f64,
+    #[serde(deserialize_with = "lenientF64")]
+    pub h: f64,
+    #[serde(deserialize_with = "lenientF64")]
+    pub angle: f64,
+    #[serde(deserialize_with = "lenientOptString")]
+    pub color: Option<String>,
+    #[serde(deserialize_with = "lenientOptString")]
+    pub fill: Option<String>,
+    #[serde(deserialize_with = "lenientF64")]
+    pub alpha: f64,
+    #[serde(deserialize_with = "lenientF64")]
+    pub linewidth: f64,
+}
+
+impl Default for ShapeLayer {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            name: String::new(),
+            show: true,
+            locked: false,
+            shape: "rect".into(),
+            x: 0.32,
+            y: 0.45,
+            w: 0.2,
+            h: 0.2,
+            angle: 0.0,
+            color: Some("#e4572e".into()),
+            fill: None,
+            alpha: 1.0,
+            linewidth: 2.0,
+        }
+    }
+}
+
+/// A picture embedded in the project (its PNG lives in the session's image
+/// store under `imageId`), placed like a shape.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImageLayer {
+    #[serde(deserialize_with = "lenientI64")]
+    pub id: i64,
+    #[serde(deserialize_with = "lenientString")]
+    pub name: String,
+    #[serde(deserialize_with = "lenientBool")]
+    pub show: bool,
+    #[serde(deserialize_with = "lenientBool")]
+    pub locked: bool,
+    #[serde(deserialize_with = "lenientF64")]
+    pub x: f64,
+    #[serde(deserialize_with = "lenientF64")]
+    pub y: f64,
+    #[serde(deserialize_with = "lenientF64")]
+    pub w: f64,
+    #[serde(deserialize_with = "lenientF64")]
+    pub h: f64,
+    #[serde(deserialize_with = "lenientF64")]
+    pub angle: f64,
+    #[serde(deserialize_with = "lenientF64")]
+    pub alpha: f64,
+    pub imageId: Option<i64>,
+    /// Where the picture was imported from (informational only).
+    #[serde(deserialize_with = "lenientOptString")]
+    pub path: Option<String>,
+}
+
+impl Default for ImageLayer {
+    fn default() -> Self {
+        Self { id: 0, name: String::new(), show: true, locked: false, x: 0.32, y: 0.45, w: 0.2, h: 0.2, angle: 0.0, alpha: 1.0, imageId: None, path: None }
+    }
+}
+
+/// Anything drawn in a panel. Serialised with its kind as a `kind` field.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Layer {
+    Series(SeriesLayer),
+    Fit(FitLayer),
+    Metric(MetricLayer),
+    RefLine(RefLineLayer),
+    Band(BandLayer),
+    Text(TextLayer),
+    Shape(ShapeLayer),
+    Image(ImageLayer),
+}
+
+/// The fields every layer has, whatever its kind.
+macro_rules! common {
+    ($self:expr, $l:ident => $e:expr) => {
+        match $self {
+            Layer::Series($l) => $e,
+            Layer::Fit($l) => $e,
+            Layer::Metric($l) => $e,
+            Layer::RefLine($l) => $e,
+            Layer::Band($l) => $e,
+            Layer::Text($l) => $e,
+            Layer::Shape($l) => $e,
+            Layer::Image($l) => $e,
+        }
+    };
+}
+
+impl Layer {
+    pub fn id(&self) -> i64 {
+        common!(self, l => l.id)
+    }
+
+    pub fn idMut(&mut self) -> &mut i64 {
+        common!(self, l => &mut l.id)
+    }
+
+    pub fn show(&self) -> bool {
+        common!(self, l => l.show)
+    }
+
+    pub fn locked(&self) -> bool {
+        common!(self, l => l.locked)
+    }
+
+    pub fn name(&self) -> &str {
+        common!(self, l => &l.name)
+    }
+
+    /// The `kind` tag, as it appears in files and in the window.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Layer::Series(_) => "series",
+            Layer::Fit(_) => "fit",
+            Layer::Metric(_) => "metric",
+            Layer::RefLine(_) => "refLine",
+            Layer::Band(_) => "band",
+            Layer::Text(_) => "text",
+            Layer::Shape(_) => "shape",
+            Layer::Image(_) => "image",
+        }
+    }
+}
+
+// ── Panels and the figure ────────────────────────────────────────────
+
+/// Title, labels, limits, scales and ticks of one panel's axes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AxesSettings {
     #[serde(deserialize_with = "lenientString")]
     pub title: String,
     #[serde(deserialize_with = "lenientString")]
     pub xLabel: String,
     #[serde(deserialize_with = "lenientString")]
     pub yLabel: String,
+    /// Limits as typed: blank means automatic.
     #[serde(deserialize_with = "lenientString")]
     pub xMin: String,
     #[serde(deserialize_with = "lenientString")]
@@ -507,34 +620,17 @@ pub struct UiSettings {
     pub yTickSize: f64,
     #[serde(deserialize_with = "lenientF64")]
     pub yTickCount: f64,
-    #[serde(deserialize_with = "lenientString")]
-    pub fontFamily: String,
     #[serde(deserialize_with = "lenientF64")]
     pub axisLabelSize: f64,
     #[serde(deserialize_with = "lenientF64")]
     pub titleSize: f64,
-    #[serde(deserialize_with = "lenientF64")]
-    pub legendSize: f64,
-    #[serde(deserialize_with = "lenientBool")]
-    pub showLegend: bool,
-    #[serde(deserialize_with = "lenientString")]
-    pub legendPos: String,
-    #[serde(deserialize_with = "lenientBool")]
-    pub legendFrame: bool,
     #[serde(deserialize_with = "lenientBool")]
     pub showGrid: bool,
-    /// Figure size in inches for screen and export; 0 means "fill the
-    /// window" (the size follows the plot area, as it always did).
-    #[serde(deserialize_with = "lenientF64")]
-    pub figureWidth: f64,
-    #[serde(deserialize_with = "lenientF64")]
-    pub figureHeight: f64,
 }
 
-impl Default for UiSettings {
+impl Default for AxesSettings {
     fn default() -> Self {
         Self {
-            version: crate::VERSION.into(),
             title: String::new(),
             xLabel: String::new(),
             yLabel: String::new(),
@@ -554,42 +650,14 @@ impl Default for UiSettings {
             xTickCount: 8.0,
             yTickSize: 11.0,
             yTickCount: 8.0,
-            fontFamily: crate::plot::text::DEFAULT_FAMILY.into(),
             axisLabelSize: 10.0,
             titleSize: 12.0,
-            legendSize: 10.0,
-            showLegend: true,
-            legendPos: "best".into(),
-            legendFrame: true,
             showGrid: false,
-            figureWidth: 0.0,
-            figureHeight: 0.0,
         }
     }
 }
 
-impl UiSettings {
-    /// Parse leniently: any field that cannot be read falls back to its
-    /// default instead of rejecting the whole template.
-    pub fn fromValue(value: &Value) -> Self {
-        if let Ok(s) = serde_json::from_value::<UiSettings>(value.clone()) {
-            return s.clamped();
-        }
-        let mut merged = serde_json::to_value(UiSettings::default()).unwrap_or(Value::Null);
-        if let (Value::Object(base), Value::Object(given)) = (&mut merged, value) {
-            for (k, v) in given {
-                if base.contains_key(k) {
-                    let mut trial = base.clone();
-                    trial.insert(k.clone(), v.clone());
-                    if serde_json::from_value::<UiSettings>(Value::Object(trial)).is_ok() {
-                        base.insert(k.clone(), v.clone());
-                    }
-                }
-            }
-        }
-        serde_json::from_value::<UiSettings>(merged).unwrap_or_default().clamped()
-    }
-
+impl AxesSettings {
     /// Keep numbers inside the ranges the controls offer.
     pub fn clamped(mut self) -> Self {
         let c = |v: f64, lo: f64, hi: f64, d: f64| if v.is_finite() { v.clamp(lo, hi) } else { d };
@@ -599,91 +667,333 @@ impl UiSettings {
         self.yTickCount = c(self.yTickCount, 2.0, 30.0, 8.0).round();
         self.axisLabelSize = c(self.axisLabelSize, 6.0, 40.0, 10.0).round();
         self.titleSize = c(self.titleSize, 6.0, 48.0, 12.0).round();
-        self.legendSize = c(self.legendSize, 6.0, 32.0, 10.0).round();
         self.boxAspectW = c(self.boxAspectW, 0.1, 20.0, 4.0);
         self.boxAspectH = c(self.boxAspectH, 0.1, 20.0, 3.0);
-        // A fixed size is 1–40 in on each side; anything else means "fit".
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Legend {
+    #[serde(deserialize_with = "lenientBool")]
+    pub show: bool,
+    /// A named spot ("best", "upper right", …); ignored while `at` is set.
+    #[serde(deserialize_with = "lenientString")]
+    pub position: String,
+    /// Lower-left corner in axes fractions, once the legend is dragged.
+    pub at: Option<(f64, f64)>,
+    #[serde(deserialize_with = "lenientBool")]
+    pub frame: bool,
+    #[serde(deserialize_with = "lenientF64")]
+    pub size: f64,
+    /// Series and fit ids in legend order. Empty means the order of the
+    /// layers, which is the usual case; files from format 1 keep their old
+    /// legend order here when it differs from their stacking.
+    pub order: Vec<i64>,
+}
+
+impl Default for Legend {
+    fn default() -> Self {
+        Self { show: true, position: "best".into(), at: None, frame: true, size: 10.0, order: Vec::new() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CellPlace {
+    pub row: usize,
+    pub col: usize,
+    pub rowSpan: usize,
+    pub colSpan: usize,
+}
+
+impl Default for CellPlace {
+    fn default() -> Self {
+        Self { row: 0, col: 0, rowSpan: 1, colSpan: 1 }
+    }
+}
+
+/// A panel drawn inside another, at a rectangle in the host's cell
+/// (fractions of the cell, origin bottom left).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InsetPlace {
+    pub host: i64,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Default for InsetPlace {
+    fn default() -> Self {
+        Self { host: 0, x: 0.55, y: 0.55, w: 0.4, h: 0.4 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Placement {
+    Cell(CellPlace),
+    Inset(InsetPlace),
+}
+
+impl Default for Placement {
+    fn default() -> Self {
+        Placement::Cell(CellPlace::default())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PanelKind {
+    #[default]
+    Cartesian,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Panel {
+    #[serde(deserialize_with = "lenientI64")]
+    pub id: i64,
+    pub place: Placement,
+    pub kind: PanelKind,
+    pub axes: AxesSettings,
+    pub legend: Legend,
+    /// The panel's label ("(a)"); None means automatic.
+    pub label: Option<String>,
+    /// Drawing order: the first layer is drawn first, at the back.
+    pub layers: Vec<Layer>,
+}
+
+macro_rules! ofKind {
+    ($name:ident, $nameMut:ident, $variant:ident, $ty:ty) => {
+        pub fn $name(&self) -> impl Iterator<Item = &$ty> {
+            self.layers.iter().filter_map(|l| if let Layer::$variant(x) = l { Some(x) } else { None })
+        }
+
+        pub fn $nameMut(&mut self) -> impl Iterator<Item = &mut $ty> {
+            self.layers.iter_mut().filter_map(|l| if let Layer::$variant(x) = l { Some(x) } else { None })
+        }
+    };
+}
+
+impl Panel {
+    ofKind!(series, seriesMut, Series, SeriesLayer);
+    ofKind!(fits, fitsMut, Fit, FitLayer);
+    ofKind!(metrics, metricsMut, Metric, MetricLayer);
+    ofKind!(refLines, refLinesMut, RefLine, RefLineLayer);
+    ofKind!(bands, bandsMut, Band, BandLayer);
+    ofKind!(texts, textsMut, Text, TextLayer);
+    ofKind!(shapes, shapesMut, Shape, ShapeLayer);
+    ofKind!(images, imagesMut, Image, ImageLayer);
+
+    pub fn layer(&self, id: i64) -> Option<&Layer> {
+        self.layers.iter().find(|l| l.id() == id)
+    }
+
+    /// Read one panel, skipping (and counting) layers that cannot be read.
+    pub fn fromValue(value: &Value, skipped: &mut usize) -> Option<Self> {
+        let Value::Object(map) = value else { return None };
+        let mut bare = map.clone();
+        let layers = bare.remove("layers");
+        let mut panel: Panel = serde_json::from_value(Value::Object(bare)).ok()?;
+        panel.axes = panel.axes.clamped();
+        panel.layers = layersFrom(layers.as_ref(), skipped);
+        Some(panel)
+    }
+}
+
+fn layersFrom(value: Option<&Value>, skipped: &mut usize) -> Vec<Layer> {
+    match value {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|v| match serde_json::from_value::<Layer>(v.clone()) {
+                Ok(l) => Some(l),
+                Err(_) => {
+                    *skipped += 1;
+                    None
+                }
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The page: its size (0 × 0 follows the window), unit and base font.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Page {
+    #[serde(deserialize_with = "lenientF64")]
+    pub width: f64,
+    #[serde(deserialize_with = "lenientF64")]
+    pub height: f64,
+    #[serde(deserialize_with = "lenientString")]
+    pub unit: String,
+    #[serde(deserialize_with = "lenientString")]
+    pub font: String,
+}
+
+impl Default for Page {
+    fn default() -> Self {
+        Self { width: 0.0, height: 0.0, unit: "in".into(), font: crate::plot::text::DEFAULT_FAMILY.into() }
+    }
+}
+
+impl Page {
+    /// A fixed size is 1–40 in on each side; anything else means "fit".
+    pub fn clamped(mut self) -> Self {
         let size = |v: f64| if v.is_finite() && v >= 1.0 { v.min(40.0) } else { 0.0 };
-        self.figureWidth = size(self.figureWidth);
-        self.figureHeight = size(self.figureHeight);
-        if self.figureWidth == 0.0 || self.figureHeight == 0.0 {
-            self.figureWidth = 0.0;
-            self.figureHeight = 0.0;
+        self.width = size(self.width);
+        self.height = size(self.height);
+        if self.width == 0.0 || self.height == 0.0 {
+            self.width = 0.0;
+            self.height = 0.0;
+        }
+        if self.font.trim().is_empty() {
+            self.font = crate::plot::text::DEFAULT_FAMILY.into();
         }
         self
     }
 }
 
-/// The whole editable state. Undo/redo snapshot this as a unit.
+/// The page's layout grid. Ratios are relative sizes (empty = equal); gaps
+/// are in points.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Grid {
+    pub rows: usize,
+    pub cols: usize,
+    pub rowRatios: Vec<f64>,
+    pub colRatios: Vec<f64>,
+    #[serde(deserialize_with = "lenientF64")]
+    pub hGap: f64,
+    #[serde(deserialize_with = "lenientF64")]
+    pub wGap: f64,
+}
+
+impl Default for Grid {
+    fn default() -> Self {
+        Self { rows: 1, cols: 1, rowRatios: Vec::new(), colRatios: Vec::new(), hGap: 0.0, wGap: 0.0 }
+    }
+}
+
+/// Axes that move together: `axis` is "x" or "y".
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct AxisLink {
+    pub axis: String,
+    pub panels: Vec<i64>,
+}
+
+/// The whole editable state. Undo/redo snapshot this as a unit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Document {
-    pub series: Vec<SeriesEntry>,
-    pub refLines: Vec<RefLineEntry>,
-    pub fills: Vec<FillEntry>,
-    pub annotations: Vec<AnnotationEntry>,
-    pub shapes: Vec<ShapeEntry>,
-    pub comparisons: Vec<ComparisonEntry>,
-    pub fits: Vec<FitEntry>,
-    /// Lower-left corner (axes fractions) of a dragged legend; None means
-    /// the named position from the settings applies.
-    pub legendLoc: Option<(f64, f64)>,
-    pub ui: UiSettings,
+    pub formatVersion: u32,
+    pub page: Page,
+    pub grid: Grid,
+    /// In reading order, which drives automatic panel labels.
+    pub panels: Vec<Panel>,
+    pub links: Vec<AxisLink>,
+    /// Figure-level layers in page coordinates (reserved; not drawn yet).
+    pub overlay: Vec<Layer>,
+    pub figureLegend: Option<Legend>,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self {
+            formatVersion: FORMAT_VERSION,
+            page: Page::default(),
+            grid: Grid::default(),
+            panels: vec![Panel::default()],
+            links: Vec::new(),
+            overlay: Vec::new(),
+            figureLegend: None,
+        }
+    }
 }
 
 impl Document {
-    /// Every id in use, across all row kinds.
+    /// Every id in use: panels, layers and embedded images.
     pub fn ids(&self) -> impl Iterator<Item = i64> + '_ {
-        self.series
+        let layers = self.panels.iter().flat_map(|p| p.layers.iter()).chain(&self.overlay);
+        self.panels
             .iter()
-            .map(|e| e.id)
-            .chain(self.refLines.iter().map(|e| e.id))
-            .chain(self.fills.iter().map(|e| e.id))
-            .chain(self.annotations.iter().map(|e| e.id))
-            .chain(self.shapes.iter().map(|e| e.id))
-            .chain(self.shapes.iter().filter_map(|e| e.imageId))
-            .chain(self.comparisons.iter().map(|e| e.id))
-            .chain(self.fits.iter().map(|e| e.id))
+            .map(|p| p.id)
+            .chain(layers.clone().map(Layer::id))
+            .chain(layers.filter_map(|l| if let Layer::Image(i) = l { i.imageId } else { None }))
     }
 
-    /// Read a list of rows, skipping (and counting) rows that are not
-    /// objects of the expected shape rather than failing the whole file.
-    pub fn rowsFrom<T: for<'de> Deserialize<'de>>(value: Option<&Value>, skipped: &mut usize) -> Vec<T> {
-        match value {
+    /// Every layer of every panel, with its panel.
+    pub fn layers(&self) -> impl Iterator<Item = (&Panel, &Layer)> {
+        self.panels.iter().flat_map(|p| p.layers.iter().map(move |l| (p, l)))
+    }
+
+    pub fn layer(&self, id: i64) -> Option<&Layer> {
+        self.layers().map(|(_, l)| l).find(|l| l.id() == id)
+    }
+
+    pub fn layerMut(&mut self, id: i64) -> Option<&mut Layer> {
+        self.panels.iter_mut().flat_map(|p| p.layers.iter_mut()).find(|l| l.id() == id)
+    }
+
+    /// (panel index, layer index) of a layer.
+    pub fn locate(&self, id: i64) -> Option<(usize, usize)> {
+        self.panels.iter().enumerate().find_map(|(pi, p)| p.layers.iter().position(|l| l.id() == id).map(|li| (pi, li)))
+    }
+
+    pub fn panel(&self, id: i64) -> Option<&Panel> {
+        self.panels.iter().find(|p| p.id == id)
+    }
+
+    /// The panel new layers go to. One panel for now; with several, the
+    /// window will say which is active.
+    pub fn activePanel(&self) -> &Panel {
+        &self.panels[0]
+    }
+
+    pub fn activePanelMut(&mut self) -> &mut Panel {
+        &mut self.panels[0]
+    }
+
+    pub fn seriesCount(&self) -> usize {
+        self.panels.iter().map(|p| p.series().count()).sum()
+    }
+
+    /// Read a format-2 document, tolerating malformed layers and panels.
+    /// Returns the document and how many items had to be skipped.
+    pub fn fromValue(value: &Value) -> (Self, usize) {
+        let mut skipped = 0;
+        let field = |key: &str| value.get(key).cloned().unwrap_or(Value::Null);
+        let page = serde_json::from_value::<Page>(field("page")).unwrap_or_default().clamped();
+        let grid = serde_json::from_value::<Grid>(field("grid")).unwrap_or_default();
+        let mut panels: Vec<Panel> = match value.get("panels") {
             Some(Value::Array(items)) => items
                 .iter()
-                .filter_map(|v| match serde_json::from_value(v.clone()) {
-                    Ok(row) => Some(row),
-                    Err(_) => {
-                        *skipped += 1;
-                        None
+                .filter_map(|v| {
+                    let p = Panel::fromValue(v, &mut skipped);
+                    if p.is_none() {
+                        skipped += 1;
                     }
+                    p
                 })
                 .collect(),
             _ => Vec::new(),
-        }
-    }
-
-    /// Build from a project/JSON object, tolerating malformed rows.
-    pub fn fromValue(value: &Value) -> (Self, usize) {
-        let mut skipped = 0;
-        let legendLoc = match value.get("legendLoc") {
-            Some(Value::Array(a)) if a.len() == 2 => match (a[0].as_f64(), a[1].as_f64()) {
-                (Some(x), Some(y)) if x.is_finite() && y.is_finite() => Some((x, y)),
-                _ => None,
-            },
-            _ => None,
         };
+        if panels.is_empty() {
+            panels.push(Panel::default());
+        }
         let doc = Document {
-            series: Self::rowsFrom(value.get("series"), &mut skipped),
-            refLines: Self::rowsFrom(value.get("refLines"), &mut skipped),
-            fills: Self::rowsFrom(value.get("fills"), &mut skipped),
-            annotations: Self::rowsFrom(value.get("annotations"), &mut skipped),
-            shapes: Self::rowsFrom(value.get("shapes"), &mut skipped),
-            comparisons: Self::rowsFrom(value.get("comparisons"), &mut skipped),
-            fits: Self::rowsFrom(value.get("fits"), &mut skipped),
-            legendLoc,
-            ui: value.get("ui").map(UiSettings::fromValue).unwrap_or_default(),
+            formatVersion: FORMAT_VERSION,
+            page,
+            grid,
+            panels,
+            links: serde_json::from_value(field("links")).unwrap_or_default(),
+            overlay: layersFrom(value.get("overlay"), &mut skipped),
+            figureLegend: serde_json::from_value(field("figureLegend")).unwrap_or_default(),
         };
         (doc, skipped)
     }
@@ -695,50 +1005,52 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn pythonRowsDeserialise() {
-        let row = json!({
-            "id": 3, "show": true, "xData": ["a.csv", "t"], "yData": ["a.csv", "v"],
-            "kind": "scatter", "marker": "o", "linestyle": "-", "color": "tab:blue",
-            "linewidth": 2.5, "scatterSize": 60, "alpha": 0.9, "legendLabel": "",
-            "markerEdge": true, "useRightAxis": false, "errData": null, "smoothing": false,
-            "smoothWindow": 10, "bins": 20, "filterExpr": "", "colorByCol": null
-        });
-        let s: SeriesEntry = serde_json::from_value(row).unwrap();
-        assert_eq!(s.kind, SeriesKind::Scatter);
-        assert_eq!(s.xData, Some(("a.csv".into(), "t".into())));
-        assert_eq!(s.zorder, 3.0); // missing in old files → default
+    fn layersCarryTheirKindAndDefaults() {
+        let l: Layer = serde_json::from_value(json!({"kind": "series", "id": "4", "yData": ["a.csv", "y"], "plot": "scatter"})).unwrap();
+        let Layer::Series(s) = &l else { panic!("{l:?}") };
+        assert_eq!((s.id, s.plot, s.linewidth, s.show), (4, SeriesKind::Scatter, 2.5, true));
+        let v = serde_json::to_value(&l).unwrap();
+        assert_eq!(v["kind"], "series");
+        assert_eq!(l.kind(), "series");
+        let shape: Layer = serde_json::from_value(json!({"kind": "shape", "shape": "star", "x": "0.25"})).unwrap();
+        assert!(matches!(&shape, Layer::Shape(s) if s.shape == "star" && s.x == 0.25));
     }
 
     #[test]
-    fn lenientNumbersAndMalformedRowsSkipped() {
+    fn readsLenientlyAndSkipsBadLayers() {
         let (doc, skipped) = Document::fromValue(&json!({
-            "series": [{"id": "7", "zorder": 2.5, "bins": "30"}, "garbage", {"id": 8, "xData": [1]}],
-            "refLines": [{"id": 1, "orientation": "vertical", "position": "2.5"}],
-            "legendLoc": [0.1, 0.2],
-            "ui": {"xTickSize": "14", "titleSize": "huge", "showGrid": 1, "xTickCount": 99}
+            "formatVersion": 2,
+            "page": {"width": "7.2", "height": 4.5, "font": ""},
+            "panels": [
+                {"id": 3, "axes": {"title": "T", "xTickCount": 99}, "legend": {"at": [0.1, 0.2]},
+                 "layers": [{"kind": "band", "id": 5, "start": "1"}, {"kind": "nonsense"}, "garbage", {"kind": "text", "id": 6}]},
+                "not a panel"
+            ]
         }));
-        assert_eq!(skipped, 2);
-        assert_eq!(doc.series.len(), 1);
-        assert_eq!(doc.series[0].id, 7);
-        assert_eq!(doc.series[0].bins, 30.0);
-        assert_eq!(doc.refLines[0].position, 2.5);
-        assert_eq!(doc.legendLoc, Some((0.1, 0.2)));
-        assert_eq!(doc.ui.xTickSize, 14.0);
-        assert_eq!(doc.ui.titleSize, 12.0);
-        assert!(doc.ui.showGrid);
-        assert_eq!(doc.ui.xTickCount, 30.0);
+        assert_eq!(skipped, 3);
+        assert_eq!(doc.page.width, 7.2);
+        assert_eq!(doc.page.font, crate::plot::text::DEFAULT_FAMILY);
+        let p = &doc.panels[0];
+        assert_eq!((p.id, p.axes.title.as_str(), p.axes.xTickCount), (3, "T", 30.0));
+        assert_eq!(p.legend.at, Some((0.1, 0.2)));
+        assert_eq!(p.layers.iter().map(Layer::id).collect::<Vec<_>>(), [5, 6]);
+        assert_eq!(p.bands().next().unwrap().start, 1.0);
     }
 
     #[test]
-    fn roundTripsThroughJson() {
+    fn alwaysHasAPanelAndRoundTrips() {
+        let (empty, _) = Document::fromValue(&json!({}));
+        assert_eq!(empty.panels.len(), 1);
         let mut doc = Document::default();
-        doc.shapes.push(ShapeEntry { id: 4, imageId: Some(9), ..ShapeEntry::default() });
-        doc.comparisons.push(ComparisonEntry { id: 5, ..Default::default() });
+        doc.panels[0].id = 1;
+        doc.panels[0].layers.push(Layer::Image(ImageLayer { id: 4, imageId: Some(9), ..Default::default() }));
+        doc.panels[0].layers.push(Layer::Metric(MetricLayer { id: 5, ..Default::default() }));
         let v = serde_json::to_value(&doc).unwrap();
-        assert!(v["comparisons"][0]["metrics"]["RMSD"]["settings"]["decimals"].is_number());
+        assert!(v["panels"][0]["layers"][1]["metrics"]["RMSD"]["settings"]["decimals"].is_number());
+        assert_eq!(v["panels"][0]["place"]["type"], "cell");
         let (back, skipped) = Document::fromValue(&v);
         assert_eq!(skipped, 0);
         assert_eq!(back, doc);
-        assert_eq!(back.ids().collect::<Vec<_>>(), [4, 9, 5]);
+        assert_eq!(back.ids().collect::<Vec<_>>(), [1, 4, 5, 9]);
     }
 }

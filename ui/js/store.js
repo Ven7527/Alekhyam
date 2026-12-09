@@ -6,16 +6,49 @@
 import { invoke } from "./api.js";
 import { deepClone } from "./dom.js";
 
-/** Document lists, by selection kind. */
-export const LISTS = {
-  series: "series",
-  fit: "fits",
-  comparison: "comparisons",
-  refLine: "refLines",
-  fill: "fills",
-  annotation: "annotations",
-  shape: "shapes",
-};
+/** Every layer kind, as the engine tags them (`layer.kind`). */
+export const KINDS = ["series", "fit", "metric", "refLine", "band", "text", "shape", "image"];
+
+/**
+ * The panel new layers go to and the inspector edits. One panel for now;
+ * with several, this becomes the panel the user picked.
+ */
+export const activePanel = (doc = app.view.doc) => doc.panels[0];
+
+/** The active panel's layers of one kind, in drawing order. */
+export const layersOf = (kind, doc = app.view.doc) => activePanel(doc).layers.filter((l) => l.kind === kind);
+
+/** Any layer by id, in any panel. */
+export function findLayer(doc, id) {
+  for (const p of doc.panels) {
+    const l = p.layers.find((x) => x.id === id);
+    if (l) return l;
+  }
+  return null;
+}
+
+/** The panel holding a layer. */
+export const panelOf = (doc, id) => doc.panels.find((p) => p.layers.some((l) => l.id === id)) || null;
+
+// The figure inspector edits page, axes and legend settings as one flat set
+// of keys (the names templates use); these map them to where they live.
+const PAGE_KEYS = { fontFamily: "font", figureWidth: "width", figureHeight: "height" };
+const LEGEND_KEYS = { showLegend: "show", legendPos: "position", legendFrame: "frame", legendSize: "size" };
+
+/** Page, axes and legend settings of the active panel, as flat keys. */
+export function figureSettings(doc = app.view.doc) {
+  const p = activePanel(doc);
+  const flat = { ...p.axes };
+  for (const [k, v] of Object.entries(PAGE_KEYS)) flat[k] = doc.page[v];
+  for (const [k, v] of Object.entries(LEGEND_KEYS)) flat[k] = p.legend[v];
+  return flat;
+}
+
+export function setFigureSetting(doc, key, value) {
+  if (key in PAGE_KEYS) doc.page[PAGE_KEYS[key]] = value;
+  else if (key in LEGEND_KEYS) activePanel(doc).legend[LEGEND_KEYS[key]] = value;
+  else activePanel(doc).axes[key] = value;
+}
 
 export const app = {
   /** @type {any} SessionView */
@@ -66,7 +99,8 @@ export function requestRender(force = false) {
 export function selected(view = app.view) {
   const s = app.selection;
   if (!s || !view) return null;
-  return view.doc[LISTS[s.kind]]?.find((e) => e.id === s.id) || null;
+  const l = findLayer(view.doc, s.id);
+  return l && l.kind === s.kind ? l : null;
 }
 
 export function select(kind, id) {
@@ -113,12 +147,29 @@ export function edit(mutate, { undo = true, coalesce = null, force = false } = {
   return queue;
 }
 
-/** Edit the selected entry (no-op if it vanished). */
+/**
+ * Edit the selected layer (no-op if it vanished). With nothing selected,
+ * `fn` gets the figure's flat settings and changed keys are written back.
+ */
 export function editSelected(fn, opts = {}) {
   const s = app.selection;
-  if (!s) return edit((d) => fn(d.ui, d), opts);
+  if (!s) {
+    return edit((d) => {
+      const before = figureSettings(d);
+      const flat = structuredClone(before);
+      if (fn(flat, d) === false) return false;
+      let changed = false;
+      for (const k of Object.keys(flat)) {
+        if (JSON.stringify(flat[k]) !== JSON.stringify(before[k])) {
+          setFigureSetting(d, k, flat[k]);
+          changed = true;
+        }
+      }
+      return changed ? undefined : false;
+    }, opts);
+  }
   return edit((d) => {
-    const e = d[LISTS[s.kind]].find((x) => x.id === s.id);
+    const e = findLayer(d, s.id);
     if (!e) return false;
     return fn(e, d);
   }, opts);
@@ -172,23 +223,28 @@ export function columnOptions({ numericOnly = false } = {}) {
 
 export const byId = (list, id) => list.find((e) => e.id === id);
 
-/** A readable name for any document entry. */
+const SHAPE_NAMES = { rect: "Rectangle", roundrect: "Rounded rectangle", ellipse: "Ellipse", triangle: "Triangle", pentagon: "Pentagon", hexagon: "Hexagon", star: "Star" };
+
+/** A readable name for a layer: its own name, or one made from what it shows. */
 export function entryName(kind, e) {
+  if (e.name) return e.name;
   switch (kind) {
     case "series":
       return e.legendLabel || (e.xData && e.yData ? `${e.yData[1]} vs ${e.xData[1]}` : "New series");
     case "fit":
       return e.model ? `y = ${e.model}` : e.yData ? `Fit of ${e.yData[1]}` : "New fit";
-    case "comparison":
+    case "metric":
       return e.refData && e.cmpData ? `${e.cmpData[1]} vs ${e.refData[1]}` : "New comparison";
     case "refLine":
       return `${e.orientation === "horizontal" ? "y" : "x"} = ${Number(e.position.toPrecision(6))}`;
-    case "fill":
+    case "band":
       return e.legendLabel || `${e.orientation === "horizontal" ? "y" : "x"} ${Number(e.start.toPrecision(5))} → ${Number(e.end.toPrecision(5))}`;
-    case "annotation":
+    case "text":
       return e.text || "Text";
     case "shape":
-      return { rect: "Rectangle", roundrect: "Rounded rectangle", ellipse: "Ellipse", triangle: "Triangle", pentagon: "Pentagon", hexagon: "Hexagon", star: "Star", image: "Image" }[e.kind] || "Shape";
+      return SHAPE_NAMES[e.shape] || "Shape";
+    case "image":
+      return "Image";
     default:
       return "";
   }

@@ -9,7 +9,7 @@ import { binder, setter, patch, orderRow, MARKERS, LINE_STYLES } from "./common.
 
 export function seriesPanel(entry) {
   const b = binder();
-  const kind = entry.kind;
+  const kind = entry.plot;
   const all = columnOptions();
   const numeric = columnOptions({ numericOnly: true });
   const field = (key, make) => b.bind(make(setter(key)), (e) => e[key]);
@@ -18,8 +18,8 @@ export function seriesPanel(entry) {
     { value: "line", label: "Line" },
     { value: "scatter", label: "Scatter" },
     { value: "histogram", label: "Histogram" },
-  ], kind, setter("kind"));
-  b.bind(type, (e) => e.kind);
+  ], kind, setter("plot"));
+  b.bind(type, (e) => e.plot);
 
   const data = [
     prop("Type", type.el),
@@ -97,5 +97,5 @@ export function seriesPanel(entry) {
   checkFilter(entry.filterExpr);
   sections.push(section("Row filter", [filter.el, filterNote], { open: !!entry.filterExpr }));
 
-  return { el: h("div", {}, sections), update: b.update, structure: (e) => e.kind + JSON.stringify(app.view.files.map((f) => f.columns.length)) };
+  return { el: h("div", {}, sections), update: b.update, structure: (e) => e.plot + JSON.stringify(app.view.files.map((f) => f.columns.length)) };
 }

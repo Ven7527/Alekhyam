@@ -17,7 +17,7 @@ jobs:
     name: Build and test (Linux)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # WebKitGTK and friends for the Tauri shell, and a virtual display for
       # the window tests. The figure fonts are bundled, so none are needed.

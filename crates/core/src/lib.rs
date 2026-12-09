@@ -16,6 +16,8 @@ pub mod stats;
 pub mod color;
 pub mod export;
 pub mod plot;
+pub mod lenient;
+pub mod legacy;
 pub mod model;
 pub mod layers;
 pub mod project;

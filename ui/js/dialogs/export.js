@@ -25,7 +25,7 @@ export function openExport() {
     pixels.textContent = `${Math.round(inches[0] * dpi)} × ${Math.round(inches[1] * dpi)} px`;
     dpiRow.classList.toggle("hidden", format !== "PNG");
   };
-  const fixed = app.view.doc.ui.figureWidth > 0;
+  const fixed = app.view.doc.page.width > 0;
   const body = h("div", { style: { display: "flex", flexDirection: "column", gap: "12px" } },
     prop("Format", segmented([{ value: "PNG", label: "PNG" }, { value: "PDF", label: "PDF" }, { value: "SVG", label: "SVG" }], format, (v) => { format = v; paint(); }).el),
     note({ PNG: "Raster image; the resolution is stored in the file for print.", PDF: "Vector, with fonts embedded — best for papers.", SVG: "Vector, editable in Inkscape or Illustrator." }[format] || ""),

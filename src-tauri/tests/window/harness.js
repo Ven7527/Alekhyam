@@ -43,6 +43,19 @@
     /** The engine's view of the session. */
     state: () => inv("getState"),
 
+    /** The first panel's layers (drawing order), optionally of one kind. */
+    async layers(kind = null) {
+      const layers = (await inv("getState")).doc.panels[0].layers;
+      return kind ? layers.filter((l) => l.kind === kind) : layers;
+    },
+
+    async layer(id) {
+      return (await T.layers()).find((l) => l.id === id);
+    },
+
+    /** The first panel's layout (axes, scales, hit regions). */
+    panel: () => T.canvas.geometry().layout.panels[0],
+
     check(ok, message) {
       checks += 1;
       if (!ok) {
@@ -70,13 +83,13 @@
 
     /** Axes fractions → page pixels. */
     frac([fx, fy]) {
-      const a = T.canvas.geometry().layout.axes;
+      const a = T.panel().axes;
       return [a.x0 + fx * (a.x1 - a.x0), a.y1 - fy * (a.y1 - a.y0)];
     },
 
     /** Data coordinates → page pixels (linear axes). */
     data([x, y]) {
-      const l = T.canvas.geometry().layout;
+      const l = T.panel();
       const map = (m, v) => m.p0 + ((v - m.min) / (m.max - m.min)) * (m.p1 - m.p0);
       return [map(l.x, x), map(l.y, y)];
     },
@@ -145,6 +158,16 @@
     },
   };
 
+  // Anything the app logs as an error, or throws unhandled, fails the test.
+  const appErrors = [];
+  const consoleError = console.error.bind(console);
+  console.error = (...args) => {
+    appErrors.push(args.map(String).join(" "));
+    consoleError(...args);
+  };
+  addEventListener("error", (e) => appErrors.push(`uncaught: ${e.message}`));
+  addEventListener("unhandledrejection", (e) => appErrors.push(`unhandled rejection: ${e.reason}`));
+
   window.test = async (body) => {
     try {
       // Skip the splash and wait for the first figure.
@@ -158,6 +181,10 @@
     } catch (e) {
       failures += 1;
       await log(`ERROR ${e && e.message ? `${e.message}\n${e.stack}` : e}`);
+    }
+    for (const message of appErrors) {
+      failures += 1;
+      await log(`APP ERROR ${message}`);
     }
     await log(`${checks} checks, ${failures} failed`);
     await inv("devExit", { code: failures ? 1 : 0 });
