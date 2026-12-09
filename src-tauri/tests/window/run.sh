@@ -32,7 +32,11 @@ for t in "${tests[@]}"; do
   name=$(basename "$t" .test.js)
   fixture=$(sed -n '1s|^// fixture: *||p' "$t")
   args=()
-  if [ -n "$fixture" ]; then
+  if [ "$fixture" = "@bench100k" ]; then
+    # 100,000 rows of t and nine signals, for the performance test.
+    awk 'BEGIN { print "t,y0,y1,y2,y3,y4,y5,y6,y7,y8"; for (i = 0; i < 100000; i++) { t = i / 1000; printf "%g", t; for (k = 0; k < 9; k++) printf ",%g", sin(t * (1 + k * 0.3)) + (i * 7 + k) % 100 / 1000; print "" } }' > "$work/bench.csv"
+    args=("$work/bench.csv")
+  elif [ -n "$fixture" ]; then
     # A copy, so a test can never change the fixture on disk.
     cp "$root/$fixture" "$work/$name.plot"
     args=("$work/$name.plot")

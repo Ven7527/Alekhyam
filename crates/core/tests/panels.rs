@@ -273,3 +273,41 @@ fn splittingInsertsNextToThePanel() {
     assert!(s.undo() && s.undo());
     assert_eq!((s.doc().grid.rows, s.doc().grid.cols, s.doc().panels.len()), (1, 2, 2));
 }
+
+#[test]
+fn cachedPanelsStillShowEveryChange() {
+    let mut s = session("cache");
+    s.setLayout(1, 2, vec![], vec![]);
+    let mut d = s.doc().clone();
+    d.panels[1].layers = vec![series("big")];
+    s.commit(d, true, None);
+    let svg = |s: &mut Session| s.render(900.0, 400.0, false).svg;
+    let first = svg(&mut s);
+    assert_eq!(svg(&mut s), first, "an unchanged figure renders the same");
+
+    // A setting of one panel.
+    let mut d = s.doc().clone();
+    d.panels[1].axes.title = "Second panel".into();
+    s.commit(d, true, None);
+    assert!(svg(&mut s).contains("Second panel"));
+
+    // The data under a panel.
+    let label = s.tables().keys().next().unwrap().clone();
+    s.addComputedColumn(&label, "big", "big * 1000", true).unwrap();
+    let l = s.render(900.0, 400.0, false).layout.panels;
+    assert!(l[1].y.max.max(l[1].y.min) > 1e6, "the redrawn panel uses the new values");
+
+    // Pan/zoom of a panel.
+    s.setView(s.doc().panels[1].id, alekhyamCore::session::ViewOverride { xLim: Some((1.0, 2.0)), ..Default::default() });
+    assert_eq!(s.render(900.0, 400.0, false).layout.panels[1].x.min, 1.0);
+
+    // Labels that depend on the other panels; undo brings the drawing back.
+    let before = svg(&mut s);
+    let mut d = s.doc().clone();
+    d.panelLabels.style = "A".into();
+    s.commit(d, true, None);
+    let relabelled = svg(&mut s);
+    assert!(relabelled.contains(">A<") && !before.contains(">A<"), "relabelled");
+    assert!(s.undo());
+    assert_eq!(svg(&mut s), before, "undo redraws exactly what was there");
+}

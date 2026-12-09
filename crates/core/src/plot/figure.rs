@@ -7,7 +7,9 @@
 //! down; the layout returned alongside the SVG is in screen pixels so the
 //! window can hit-test and drag elements without re-deriving any of it.
 
+use std::collections::HashMap;
 use std::fmt::Write;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -242,6 +244,9 @@ pub struct PanelLabel {
 #[derive(Clone, Debug)]
 pub struct PanelSpec {
     pub id: i64,
+    /// Identifies everything this spec was built from, so a drawn panel can
+    /// be reused while it stays the same; 0 means "do not cache".
+    pub cacheKey: u64,
     pub place: PanelPlace,
     pub label: Option<PanelLabel>,
     /// Shown in the middle of a panel with nothing to draw (screen only).
@@ -285,6 +290,7 @@ impl PanelSpec {
     pub fn blank(id: i64) -> Self {
         Self {
             id,
+            cacheKey: 0,
             place: PanelPlace::Cell { row: 0, col: 0, rowSpan: 1, colSpan: 1 },
             label: None,
             emptyHint: None,
@@ -449,6 +455,12 @@ impl FigureLayout {
 pub struct Rendered {
     pub svg: String,
     pub layout: FigureLayout,
+    /// The SVG in pieces, for a window that patches only what changed:
+    /// `head` is the opening tag and background; each part is one panel
+    /// (its own defs and elements) with a key that changes whenever its
+    /// drawing does. `svg` is head + parts + `</svg>`.
+    pub head: String,
+    pub parts: Vec<(u64, String)>,
 }
 
 /// Everything one axis needs once its view limits are known.
@@ -621,7 +633,50 @@ pub fn panelCells(spec: &FigureSpec) -> Vec<Rect> {
     cells
 }
 
+/// Panels kept between renders for the window. An edit usually touches one
+/// panel; the others are reused as drawn unless the layout around them
+/// moved (their cell or their shared margins), which is part of the key.
+#[derive(Default)]
+pub struct RenderCache {
+    measured: HashMap<u64, Margins>,
+    drawn: HashMap<u64, PanelOutput>,
+}
+
+impl RenderCache {
+    /// Old entries are dropped wholesale; a figure has a few dozen panels
+    /// at most, so this only bounds memory across many edits.
+    const LIMIT: usize = 512;
+
+    fn trim(&mut self) {
+        if self.measured.len() > Self::LIMIT {
+            self.measured.clear();
+        }
+        if self.drawn.len() > Self::LIMIT {
+            self.drawn.clear();
+        }
+    }
+}
+
+fn hashOf(parts: impl Hash) -> u64 {
+    let mut h = DefaultHasher::new();
+    parts.hash(&mut h);
+    h.finish()
+}
+
+fn bits(r: &Rect) -> [u64; 4] {
+    [r.x0.to_bits(), r.y0.to_bits(), r.x1.to_bits(), r.y1.to_bits()]
+}
+
+fn marginBits(m: Option<Margins>) -> Option<[u64; 4]> {
+    m.map(|m| [m.left.to_bits(), m.right.to_bits(), m.top.to_bits(), m.bottom.to_bits()])
+}
+
 pub fn render(spec: &FigureSpec, fonts: &FontBook, opts: RenderOptions) -> Rendered {
+    renderCached(spec, fonts, opts, None)
+}
+
+/// Render, reusing (and filling) `cache` for panels with a cache key.
+pub fn renderCached(spec: &FigureSpec, fonts: &FontBook, opts: RenderOptions, mut cache: Option<&mut RenderCache>) -> Rendered {
     let (w, h) = (spec.widthPt, spec.heightPt);
     let k = opts.pxPerPt;
     let (sw, sh) = if opts.interactive { (num(w * k), num(h * k)) } else { (format!("{}pt", num(w)), format!("{}pt", num(h))) };
@@ -631,16 +686,19 @@ pub fn render(spec: &FigureSpec, fonts: &FontBook, opts: RenderOptions) -> Rende
         r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="{sw}" height="{sh}" viewBox="0 0 {} {}" font-family="{}">"#,
         num(w), num(h), esc(&spec.fontFamily)
     );
+    if !spec.transparent {
+        let _ = write!(svg, r##"<rect width="{}" height="{}" fill="#ffffff"/>"##, num(w), num(h));
+    }
+    let head = svg;
     let mut layout = FigureLayout { width: w * k, height: h * k, pxPerPt: k, placeholder: spec.placeholder.is_some(), panels: Vec::new() };
-    let mut defs = String::new();
-    let mut body = String::new();
+    let mut parts: Vec<(u64, String)> = Vec::new();
     if let Some(message) = &spec.placeholder {
         let blank = PanelSpec { fontFamily: spec.fontFamily.clone(), ..PanelSpec::blank(0) };
         let mut r = Renderer::new(&blank, fonts, opts, w, h);
         r.runPlaceholder(message.clone());
         let out = r.finish(0, Rect { x0: 0.0, y0: 0.0, x1: w, y1: h });
-        defs += &out.defs;
-        body += &out.body;
+        let key = hashOf(&out.part);
+        parts.push((key, out.part));
         layout.panels.push(out.layout);
     } else {
         let cells = panelCells(spec);
@@ -652,9 +710,18 @@ pub fn render(spec: &FigureSpec, fonts: &FontBook, opts: RenderOptions) -> Rende
                 .iter()
                 .zip(&cells)
                 .map(|(p, cell)| {
+                    let key = hashOf((p.cacheKey, cell.width().to_bits(), cell.height().to_bits(), opts.pxPerPt.to_bits(), opts.interactive));
+                    if p.cacheKey != 0 {
+                        if let Some(m) = cache.as_ref().and_then(|c| c.measured.get(&key)) {
+                            return *m;
+                        }
+                    }
                     let mut r = Renderer::new(p, fonts, opts, cell.width(), cell.height());
                     r.measureOnly = true;
                     r.run();
+                    if let (Some(c), true) = (cache.as_deref_mut(), p.cacheKey != 0) {
+                        c.measured.insert(key, r.measured);
+                    }
                     r.measured
                 })
                 .collect();
@@ -663,29 +730,43 @@ pub fn render(spec: &FigureSpec, fonts: &FontBook, opts: RenderOptions) -> Rende
             vec![None]
         };
         for (i, ((p, cell), force)) in spec.panels.iter().zip(cells).zip(forced).enumerate() {
-            let mut r = Renderer::new(p, fonts, opts, cell.width(), cell.height());
-            r.forced = force;
-            r.run();
-            let out = r.finish(i, cell);
-            defs += &out.defs;
-            body += &out.body;
+            let key = hashOf((p.cacheKey, i, bits(&cell), marginBits(force), opts.pxPerPt.to_bits(), opts.interactive));
+            let cached = if p.cacheKey != 0 { cache.as_ref().and_then(|c| c.drawn.get(&key)).cloned() } else { None };
+            let out = cached.unwrap_or_else(|| {
+                let mut r = Renderer::new(p, fonts, opts, cell.width(), cell.height());
+                r.forced = force;
+                r.run();
+                let out = r.finish(i, cell);
+                if let (Some(c), true) = (cache.as_deref_mut(), p.cacheKey != 0) {
+                    c.drawn.insert(key, out.clone());
+                }
+                out
+            });
+            // Uncached panels get a key from their content.
+            let partKey = if p.cacheKey != 0 { key } else { hashOf(&out.part) };
+            parts.push((partKey, out.part));
             layout.panels.push(out.layout);
         }
+        if let Some(c) = cache {
+            c.trim();
+        }
     }
-    let _ = write!(svg, "<defs>{defs}</defs>");
-    if !spec.transparent {
-        let _ = write!(svg, r##"<rect width="{}" height="{}" fill="#ffffff"/>"##, num(w), num(h));
+    let mut svg = String::with_capacity(head.len() + parts.iter().map(|(_, p)| p.len()).sum::<usize>() + 8);
+    svg += &head;
+    for (_, part) in &parts {
+        svg += part;
     }
-    svg += &body;
     svg.push_str("</svg>");
-    Rendered { svg, layout }
+    Rendered { svg, layout, head, parts }
 }
 
 /// One panel's share of the page: its elements (already in drawing order
 /// and in page coordinates), its defs, and where it landed.
+#[derive(Clone)]
 struct PanelOutput {
-    body: String,
-    defs: String,
+    /// `<g data-part>` holding the panel's defs and drawing, in page
+    /// coordinates.
+    part: String,
     layout: PanelLayout,
 }
 
@@ -1130,7 +1211,8 @@ impl<'a> Renderer<'a> {
                 })
                 .collect(),
         };
-        PanelOutput { body, defs, layout }
+        let part = format!("<g data-part=\"{index}\"><defs>{defs}</defs>{body}</g>");
+        PanelOutput { part, layout }
     }
 
     // ── Axis furniture ───────────────────────────────────────────────

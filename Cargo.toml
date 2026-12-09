@@ -19,7 +19,11 @@ codegen-units = 1
 strip = true
 
 # Plot rendering and curve fitting are hot loops; keep tests fast too.
+# The engine itself is optimised in dev builds as well, so the window (and
+# its tests) runs at a speed close to what users get.
 [profile.dev.package."*"]
+opt-level = 2
+[profile.dev.package.alekhyam-core]
 opt-level = 2
 [profile.test]
 opt-level = 1

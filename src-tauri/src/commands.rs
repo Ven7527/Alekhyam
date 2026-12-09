@@ -414,8 +414,10 @@ pub fn preview(state: State<'_, AppState>, label: String) -> Option<TablePreview
 }
 
 #[tauri::command]
-pub fn render(state: State<'_, AppState>, widthPx: f64, heightPx: f64, transparent: bool) -> RenderResult {
-    lock(&state.session).render(widthPx, heightPx, transparent)
+/// Draw the figure. `have` lists the panel parts the window already shows;
+/// those come back without their SVG.
+pub fn render(state: State<'_, AppState>, widthPx: f64, heightPx: f64, transparent: bool, have: Option<Vec<String>>) -> RenderResult {
+    lock(&state.session).renderFor(widthPx, heightPx, transparent, have.as_deref())
 }
 
 #[tauri::command]

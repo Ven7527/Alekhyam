@@ -124,10 +124,21 @@ pub struct SessionView {
 #[serde(rename_all = "camelCase")]
 pub struct RenderResult {
     pub svg: String,
+    /// The SVG in pieces: see `renderFor`.
+    pub head: String,
+    pub parts: Vec<RenderPart>,
     pub layout: FigureLayout,
     pub warning: Option<String>,
     /// False while the placeholder is shown (nothing to save or copy).
     pub hasPlot: bool,
+}
+
+/// One panel's drawing; `svg` is None when the window already has it.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderPart {
+    pub key: String,
+    pub svg: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -167,6 +178,13 @@ pub struct Session {
     savedRevision: u64,
     projectPath: Option<PathBuf>,
     fitCache: RefCell<HashMap<String, Result<FitResult, String>>>,
+    /// Each panel's last built spec, by panel id, with the key it was
+    /// built for; and the window's drawn panels. See `figureSpec`.
+    specCache: RefCell<HashMap<i64, (u64, PanelSpec, Vec<String>)>>,
+    /// Whether a series' columns give it anything to draw, by the fields
+    /// that decide it; cleared when data changes.
+    plottableCache: RefCell<HashMap<String, bool>>,
+    renderCache: RefCell<figure::RenderCache>,
 }
 
 fn round4(v: f64) -> f64 {
@@ -193,6 +211,9 @@ impl Session {
             savedRevision: 0,
             projectPath: None,
             fitCache: RefCell::default(),
+            specCache: RefCell::default(),
+            plottableCache: RefCell::default(),
+            renderCache: RefCell::default(),
         }
     }
 
@@ -232,6 +253,7 @@ impl Session {
         self.dataVersion += 1;
         self.revision += 1;
         self.fitCache.borrow_mut().clear();
+        self.plottableCache.borrow_mut().clear();
     }
 
     // ── Undo / redo ──────────────────────────────────────────────────
@@ -709,7 +731,7 @@ impl Session {
             let before = self.swatches();
             let (pi, _) = doc.locate(id).unwrap_or((0, 0));
             doc.panels[pi].legend.order.clear();
-            let after = Self::autoColours(&doc.panels[pi], |e| self.seriesData(e).is_some());
+            let after = Self::autoColours(&doc.panels[pi], |e| self.plottable(e));
             for e in doc.panels[pi].seriesMut() {
                 let was = before.get(&e.id.to_string());
                 if e.color.is_none() && was.is_some() && after.get(&e.id) != was {
@@ -1271,11 +1293,23 @@ impl Session {
         (out, skipped, axisNames)
     }
 
+    /// Whether a series has data to draw. The swatches ask this of every
+    /// series on every change, so the answer is kept until data changes.
+    fn plottable(&self, e: &SeriesLayer) -> bool {
+        let key = serde_json::to_string(&(&e.xData, &e.yData, &e.errData, &e.colorByCol, &e.filterExpr)).unwrap_or_default();
+        if let Some(&known) = self.plottableCache.borrow().get(&key) {
+            return known;
+        }
+        let known = self.seriesData(e).is_some();
+        self.plottableCache.borrow_mut().insert(key, known);
+        known
+    }
+
     /// The effective colour of every series, for the swatches.
     pub fn swatches(&self) -> HashMap<String, String> {
         let mut out = HashMap::new();
         for p in &self.doc.panels {
-            let auto = Self::autoColours(p, |e| self.seriesData(e).is_some());
+            let auto = Self::autoColours(p, |e| self.plottable(e));
             for e in p.series() {
                 let c = e.color.as_deref().and_then(parseColor).map(|c| c.hex()).or_else(|| auto.get(&e.id).cloned()).unwrap_or_default();
                 out.insert(e.id.to_string(), c);
@@ -1292,8 +1326,31 @@ impl Session {
         let mut panels = Vec::new();
         let mut skipped = Vec::new();
         let mut anything = false;
+        // Everything a panel's spec depends on besides the panel itself:
+        // the page, how panels are placed and labelled, the data and fits.
+        let shared = serde_json::to_string(&(
+            &self.doc.page,
+            &self.doc.panelLabels,
+            self.doc.panels.iter().map(|q| (q.id, q.place, &q.label)).collect::<Vec<_>>(),
+            self.tables.keys().collect::<Vec<_>>(),
+        ))
+        .unwrap_or_default();
         for p in &self.doc.panels {
-            let (spec, missing) = self.panelSpec(p, transparent);
+            let view = self.view(p.id);
+            let key = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (serde_json::to_string(p).unwrap_or_default(), &shared, self.dataVersion, transparent).hash(&mut h);
+                serde_json::to_string(&view).unwrap_or_default().hash(&mut h);
+                h.finish().max(1)
+            };
+            let cached = self.specCache.borrow().get(&p.id).filter(|(k, _, _)| *k == key).map(|(_, s, m)| (s.clone(), m.clone()));
+            let (spec, missing) = cached.unwrap_or_else(|| {
+                let (mut spec, missing) = self.panelSpec(p, transparent);
+                spec.cacheKey = key;
+                self.specCache.borrow_mut().insert(p.id, (key, spec.clone(), missing.clone()));
+                (spec, missing)
+            });
             anything |= !spec.series.is_empty();
             skipped.extend(missing);
             panels.push(spec);
@@ -1448,6 +1505,7 @@ impl Session {
         let label = self.doc.panelLabel(p.id).map(|text| PanelLabel { text, size: style.size.clamp(4.0, 72.0), bold: style.bold, inside: style.inside });
         let spec = PanelSpec {
             id: p.id,
+            cacheKey: 0,
             place,
             label,
             emptyHint,
@@ -1517,12 +1575,29 @@ impl Session {
     /// Render for the window at a pixel size, remembering the result for
     /// hover queries.
     pub fn render(&mut self, widthPx: f64, heightPx: f64, transparent: bool) -> RenderResult {
+        self.renderFor(widthPx, heightPx, transparent, None)
+    }
+
+    /// Render for a window that already holds some panels' drawings (by
+    /// part key): those parts come back without their SVG, and `svg` is
+    /// left empty. With `have` None, everything is sent whole.
+    pub fn renderFor(&mut self, widthPx: f64, heightPx: f64, transparent: bool, have: Option<&[String]>) -> RenderResult {
         let k = figure::SCREEN_PX_PER_PT;
         let (spec, warning) = self.figureSpec(widthPx.max(50.0) / k, heightPx.max(50.0) / k, transparent);
-        let rendered = figure::render(&spec, &self.fonts, RenderOptions::screen());
+        let rendered = figure::renderCached(&spec, &self.fonts, RenderOptions::screen(), Some(&mut self.renderCache.borrow_mut()));
         let hasPlot = spec.placeholder.is_none();
         self.lastFigure = Some((spec, rendered.layout.clone()));
-        RenderResult { svg: rendered.svg, layout: rendered.layout, warning, hasPlot }
+        let parts = rendered
+            .parts
+            .into_iter()
+            .map(|(key, svg)| {
+                let key = format!("{key:x}");
+                let known = have.is_some_and(|h| h.contains(&key));
+                RenderPart { svg: (!known).then_some(svg), key }
+            })
+            .collect();
+        let svg = if have.is_some() { String::new() } else { rendered.svg };
+        RenderResult { svg, head: rendered.head, parts, layout: rendered.layout, warning, hasPlot }
     }
 
     pub fn hover(&self, px: f64, py: f64) -> Option<HoverInfo> {

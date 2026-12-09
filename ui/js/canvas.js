@@ -189,6 +189,35 @@ function sizeMenu() {
   ], sizeChip.getBoundingClientRect());
 }
 
+// The figure arrives in parts, one per panel, keyed by their drawing; the
+// engine leaves out the parts this page already shows. Only panels whose
+// key changed are replaced in the DOM.
+/** @type {Map<string, string>} */
+let parts = new Map();
+let shownHead = "";
+
+function applyParts(r) {
+  const svgOf = (p) => p.svg ?? parts.get(p.key) ?? "";
+  const next = new Map(r.parts.map((p) => [p.key, svgOf(p)]));
+  const root = figure.firstElementChild;
+  const shown = root ? [...root.querySelectorAll(":scope > g[data-part]")] : [];
+  const keys = r.parts.map((p) => p.key);
+  if (r.head !== shownHead || !root || shown.length !== keys.length) {
+    figure.innerHTML = r.head + keys.map((k) => next.get(k)).join("") + "</svg>";
+  } else {
+    const range = document.createRange();
+    range.selectNodeContents(root);
+    keys.forEach((k, i) => {
+      if (shown[i].dataset.key === k) return;
+      const fresh = range.createContextualFragment(next.get(k) || "").firstElementChild;
+      if (fresh) shown[i].replaceWith(fresh);
+    });
+  }
+  figure.firstElementChild?.querySelectorAll(":scope > g[data-part]").forEach((g, i) => (g.dataset.key = keys[i]));
+  shownHead = r.head;
+  parts = next;
+}
+
 /** Render now; overlapping requests collapse into one follow-up. */
 export async function render() {
   if (!app.view || !stage) return;
@@ -203,9 +232,9 @@ export async function render() {
   busy = true;
   try {
     placePage();
-    const r = await invoke("render", { ...figureSize(), transparent: !!app.settings?.exportTransparent });
+    const r = await invoke("render", { ...figureSize(), transparent: !!app.settings?.exportTransparent, have: [...parts.keys()] });
     if (!drag || drag.kind === "pan") {
-      figure.innerHTML = r.svg;
+      applyParts(r);
       layout = r.layout;
       app.hasPlot = r.hasPlot;
       setWarning(r.warning);
