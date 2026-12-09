@@ -25,7 +25,7 @@ use crate::format::formatF;
 use crate::layers::LayerMove;
 use crate::model::*;
 use crate::plot::figure::{
-    self, FigureLayout, FigureSpec, FillSpec, GridSpec, LegendPos, PanelPlace, PanelSpec, PlotSeries, RefLineSpec, ShapeKind,
+    self, FigureLayout, FigureSpec, FillSpec, GridSpec, LegendPos, PanelLabel, PanelPlace, PanelSpec, PlotSeries, RefLineSpec, ShapeKind,
     ShapeSpec, TextSpec, TextTag,
 };
 use crate::plot::hover::{self, HoverInfo};
@@ -109,6 +109,8 @@ pub struct SessionView {
     pub canRedo: bool,
     /// The colour each series row is drawn in (auto colours resolved).
     pub swatches: HashMap<String, String>,
+    /// The panel new layers go to.
+    pub activePanel: i64,
     pub fits: HashMap<String, FitView>,
     pub comparisons: HashMap<String, Option<ComparisonMetrics>>,
     pub hasView: bool,
@@ -152,6 +154,8 @@ pub struct Session {
     redoStack: Vec<Document>,
     lastCoalesce: Option<(String, Instant)>,
     nextId: i64,
+    /// The panel new layers go to.
+    active: i64,
     /// Pan/zoom per panel id.
     view: HashMap<i64, ViewOverride>,
     fonts: FontBook,
@@ -180,6 +184,7 @@ impl Session {
             redoStack: Vec::new(),
             lastCoalesce: None,
             nextId: 1,
+            active: 0,
             view: HashMap::new(),
             fonts,
             lastFigure: None,
@@ -249,6 +254,22 @@ impl Session {
             self.undoStack.remove(0);
         }
         self.redoStack.clear();
+    }
+
+    /// Change the active panel as one undoable step.
+    pub fn editActive(&mut self, change: impl FnOnce(&mut Panel)) {
+        let active = self.active;
+        self.edit(|d| change(d.panelOrFirstMut(active)));
+    }
+
+    /// The panel new layers go to (the window's choice; the first panel
+    /// until it says otherwise).
+    pub fn activePanel(&self) -> i64 {
+        self.doc.panelOrFirst(self.active).id
+    }
+
+    pub fn setActivePanel(&mut self, id: i64) {
+        self.active = id;
     }
 
     /// Apply a change to the document as one undoable step.
@@ -476,7 +497,7 @@ impl Session {
         let cols: Vec<&str> = table.columns().iter().map(|c| c.name.as_str()).collect();
         let numeric = table.numericColumnNames();
         let x = cols.first()?.to_string();
-        let used: Vec<&str> = self.doc.activePanel().series().filter_map(|e| e.yData.as_ref().map(|(_, c)| c.as_str())).collect();
+        let used: Vec<&str> = self.doc.panelOrFirst(self.active).series().filter_map(|e| e.yData.as_ref().map(|(_, c)| c.as_str())).collect();
         let y = numeric
             .iter()
             .find(|c| **c != x && !used.contains(&c.as_str()))
@@ -489,7 +510,7 @@ impl Session {
     pub fn addSeries(&mut self) -> Option<i64> {
         let (x, y) = self.defaultSeriesColumns()?;
         let id = self.allocateId();
-        self.edit(|d| d.activePanelMut().layers.push(Layer::Series(SeriesLayer { id, xData: Some(x), yData: Some(y), ..SeriesLayer::default() })));
+        self.editActive(|p| p.layers.push(Layer::Series(SeriesLayer { id, xData: Some(x), yData: Some(y), ..SeriesLayer::default() })));
         Some(id)
     }
 
@@ -501,7 +522,7 @@ impl Session {
             return Err("No numeric columns found".into());
         }
         let x = table.columns()[0].name.clone();
-        let existing: Vec<String> = self.doc.activePanel().series().filter_map(|e| e.yData.as_ref().map(|(_, c)| c.clone())).collect();
+        let existing: Vec<String> = self.doc.panelOrFirst(self.active).series().filter_map(|e| e.yData.as_ref().map(|(_, c)| c.clone())).collect();
         let toAdd: Vec<String> = numeric.into_iter().filter(|c| *c != x && !existing.contains(c)).collect();
         if toAdd.is_empty() {
             return Err("All numeric columns are already plotted".into());
@@ -509,9 +530,9 @@ impl Session {
         let label = label.clone();
         let ids: Vec<i64> = toAdd.iter().map(|_| self.allocateId()).collect();
         let n = toAdd.len();
-        self.edit(|d| {
+        self.editActive(|p| {
             for (col, id) in toAdd.into_iter().zip(ids) {
-                d.activePanelMut().layers.push(Layer::Series(SeriesLayer {
+                p.layers.push(Layer::Series(SeriesLayer {
                     id,
                     xData: Some((label.clone(), x.clone())),
                     yData: Some((label.clone(), col)),
@@ -596,7 +617,7 @@ impl Session {
     /// Where a new shape or image goes: a little offset from the last one
     /// so they do not stack invisibly. (x, y, w, h) in axes fractions.
     fn newShapeBox(&self, image: bool, axesAspect: f64) -> (f64, f64, f64, f64) {
-        let p = self.doc.activePanel();
+        let p = self.doc.panelOrFirst(self.active);
         let n = (p.shapes().count() + p.images().count()) as f64;
         let off = (0.03 * n).min(0.2);
         let w = 0.2;
@@ -622,7 +643,7 @@ impl Session {
         }
         let id = self.allocateId();
         let shape = ShapeLayer { id, shape: kind.to_owned(), x, y, w, h, ..ShapeLayer::default() };
-        self.edit(|d| d.activePanelMut().layers.push(Layer::Shape(shape)));
+        self.editActive(|p| p.layers.push(Layer::Shape(shape)));
         Ok(id)
     }
 
@@ -640,7 +661,7 @@ impl Session {
         let id = self.allocateId();
         self.images.insert(id, asset);
         let image = ImageLayer { id, x, y, w, h, imageId: Some(id), path: path.map(|p| p.display().to_string()), ..ImageLayer::default() };
-        self.edit(|d| d.activePanelMut().layers.push(Layer::Image(image)));
+        self.editActive(|p| p.layers.push(Layer::Image(image)));
         Ok(id)
     }
 
@@ -700,6 +721,271 @@ impl Session {
         true
     }
 
+    // ── Panels ───────────────────────────────────────────────────────
+
+    /// The grid: rows × columns (1–6 each) with relative sizes (empty =
+    /// equal). Panels keep their cells where those still exist; every empty
+    /// cell gets a new, empty panel; panels whose cell is gone are removed
+    /// with their layers and insets. One undo step.
+    pub fn setLayout(&mut self, rows: usize, cols: usize, rowRatios: Vec<f64>, colRatios: Vec<f64>) {
+        let (rows, cols) = (rows.clamp(1, 6), cols.clamp(1, 6));
+        let keepRatios = |r: Vec<f64>, n: usize| if r.len() == n && r.iter().all(|v| v.is_finite() && *v > 0.0) { r } else { Vec::new() };
+        let (rowRatios, colRatios) = (keepRatios(rowRatios, rows), keepRatios(colRatios, cols));
+        self.edit(|d| {
+            d.grid.rows = rows;
+            d.grid.cols = cols;
+            d.grid.rowRatios = rowRatios;
+            d.grid.colRatios = colRatios;
+            let fits = |p: &Panel| matches!(p.place, Placement::Cell(c) if c.row < rows && c.col < cols);
+            let gone: Vec<i64> = d.panels.iter().filter(|p| matches!(p.place, Placement::Cell(_)) && !fits(p)).map(|p| p.id).collect();
+            d.panels.retain(|p| match p.place {
+                Placement::Cell(_) => fits(p),
+                Placement::Inset(i) => !gone.contains(&i.host),
+            });
+            for p in &mut d.panels {
+                if let Placement::Cell(c) = &mut p.place {
+                    c.rowSpan = c.rowSpan.clamp(1, rows - c.row);
+                    c.colSpan = c.colSpan.clamp(1, cols - c.col);
+                }
+            }
+            for (r, c) in Self::emptyCells(d) {
+                d.panels.push(Panel { place: Placement::Cell(CellPlace { row: r, col: c, ..CellPlace::default() }), ..Self::panelLike(d) });
+            }
+            Self::sortPanels(d);
+        });
+    }
+
+    /// Grid cells no panel covers, in reading order.
+    fn emptyCells(d: &Document) -> Vec<(usize, usize)> {
+        let mut covered = vec![vec![false; d.grid.cols.max(1)]; d.grid.rows.max(1)];
+        for p in &d.panels {
+            if let Placement::Cell(c) = p.place {
+                for row in covered.iter_mut().skip(c.row).take(c.rowSpan.max(1)) {
+                    for cell in row.iter_mut().skip(c.col).take(c.colSpan.max(1)) {
+                        *cell = true;
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for (r, row) in covered.iter().enumerate() {
+            for (c, taken) in row.iter().enumerate() {
+                if !taken {
+                    out.push((r, c));
+                }
+            }
+        }
+        out
+    }
+
+    /// A new, empty panel that looks like the first one (type sizes, tick
+    /// counts, grid, legend style) but takes nothing about its data: no
+    /// labels, limits, log scales, reversed axes, aspect or layers.
+    fn panelLike(d: &Document) -> Panel {
+        let first = &d.panels[0].axes;
+        let axes = AxesSettings {
+            xTickSize: first.xTickSize,
+            yTickSize: first.yTickSize,
+            xTickCount: first.xTickCount,
+            yTickCount: first.yTickCount,
+            axisLabelSize: first.axisLabelSize,
+            titleSize: first.titleSize,
+            showGrid: first.showGrid,
+            ..AxesSettings::default()
+        };
+        let first = &d.panels[0];
+        let legend = Legend { at: None, order: Vec::new(), ..first.legend.clone() };
+        Panel { axes, legend, ..Panel::default() }
+    }
+
+    /// Reading order: grid panels row by row, then insets after their host.
+    fn sortPanels(d: &mut Document) {
+        let key = |p: &Panel, all: &[Panel]| match p.place {
+            Placement::Cell(c) => (c.row, c.col, 0, 0),
+            Placement::Inset(i) => match all.iter().find(|h| h.id == i.host).map(|h| h.place) {
+                Some(Placement::Cell(c)) => (c.row, c.col, 1, 0),
+                _ => (usize::MAX, usize::MAX, 1, 0),
+            },
+        };
+        let all = d.panels.clone();
+        d.panels.sort_by_key(|p| key(p, &all));
+    }
+
+    /// A new, empty panel beside `id` (`below` = in a new row under it,
+    /// otherwise a new column to its right), as wide or tall as the panel.
+    /// Panels further along shift over; ones spanning the split widen.
+    /// Splitting an inset splits its host. Returns the new panel's id.
+    pub fn splitPanel(&mut self, id: i64, below: bool) -> Option<i64> {
+        let mut target = self.doc.panel(id)?;
+        if let Placement::Inset(i) = target.place {
+            target = self.doc.panel(i.host)?;
+        }
+        let Placement::Cell(cell) = target.place else { return None };
+        let target = target.clone();
+        let full = if below { self.doc.grid.rows } else { self.doc.grid.cols };
+        if full >= 6 {
+            return None;
+        }
+        let newId = self.allocateId();
+        self.edit(|d| {
+            // The new row/column goes right after the panel's span.
+            let at = if below { cell.row + cell.rowSpan.max(1) } else { cell.col + cell.colSpan.max(1) };
+            let ratios = if below { &mut d.grid.rowRatios } else { &mut d.grid.colRatios };
+            if !ratios.is_empty() {
+                let r = ratios.get(at - 1).copied().unwrap_or(1.0);
+                ratios.insert(at.min(ratios.len()), r);
+            }
+            if below {
+                d.grid.rows += 1;
+            } else {
+                d.grid.cols += 1;
+            }
+            // Later panels shift over; every other panel reaching the split
+            // line stretches across the new row/column, so only the split
+            // panel gives up room.
+            let splitId = target.id;
+            for p in &mut d.panels {
+                let isTarget = p.id == splitId;
+                if let Placement::Cell(c) = &mut p.place {
+                    let (start, span) = if below { (&mut c.row, &mut c.rowSpan) } else { (&mut c.col, &mut c.colSpan) };
+                    if *start >= at {
+                        *start += 1;
+                    } else if !isTarget && *start + (*span).max(1) >= at {
+                        *span = (*span).max(1) + 1;
+                    }
+                }
+            }
+            let place = if below {
+                CellPlace { row: at, col: cell.col, rowSpan: 1, colSpan: cell.colSpan }
+            } else {
+                CellPlace { row: cell.row, col: at, rowSpan: cell.rowSpan, colSpan: 1 }
+            };
+            let panel = Panel { id: newId, place: Placement::Cell(place), ..Self::panelLike(d) };
+            d.panels.push(panel);
+            // Nothing should be left uncovered, but never leave a hole.
+            for (r, c) in Self::emptyCells(d) {
+                d.panels.push(Panel { place: Placement::Cell(CellPlace { row: r, col: c, ..CellPlace::default() }), ..Self::panelLike(d) });
+            }
+            Self::sortPanels(d);
+        });
+        Some(newId)
+    }
+
+    /// A small panel inside `host`, in its upper right. Returns its id.
+    pub fn addInset(&mut self, host: i64) -> Option<i64> {
+        self.doc.panel(host)?;
+        let id = self.allocateId();
+        self.edit(|d| {
+            let panel = Panel { id, place: Placement::Inset(InsetPlace { host, ..InsetPlace::default() }), ..Self::panelLike(d) };
+            d.panels.push(panel);
+            Self::sortPanels(d);
+        });
+        Some(id)
+    }
+
+    /// Remove a panel with its layers and insets. Rows and columns left
+    /// empty close up. The last panel cannot go.
+    pub fn deletePanel(&mut self, id: i64) -> bool {
+        if self.doc.panels.len() < 2 || self.doc.panel(id).is_none() {
+            return false;
+        }
+        self.edit(|d| {
+            d.panels.retain(|p| p.id != id && !matches!(p.place, Placement::Inset(i) if i.host == id));
+            if d.panels.is_empty() {
+                d.panels.push(Panel::default());
+            }
+            // Close up rows, then columns, that no panel uses any more.
+            for r in (0..d.grid.rows).rev() {
+                let used = d.panels.iter().any(|p| matches!(p.place, Placement::Cell(c) if c.row <= r && r < c.row + c.rowSpan.max(1)));
+                if !used && d.grid.rows > 1 {
+                    d.grid.rows -= 1;
+                    if r < d.grid.rowRatios.len() {
+                        d.grid.rowRatios.remove(r);
+                    }
+                    for p in &mut d.panels {
+                        if let Placement::Cell(c) = &mut p.place {
+                            if c.row > r {
+                                c.row -= 1;
+                            }
+                        }
+                    }
+                }
+            }
+            for col in (0..d.grid.cols).rev() {
+                let used = d.panels.iter().any(|p| matches!(p.place, Placement::Cell(c) if c.col <= col && col < c.col + c.colSpan.max(1)));
+                if !used && d.grid.cols > 1 {
+                    d.grid.cols -= 1;
+                    if col < d.grid.colRatios.len() {
+                        d.grid.colRatios.remove(col);
+                    }
+                    for p in &mut d.panels {
+                        if let Placement::Cell(c) = &mut p.place {
+                            if c.col > col {
+                                c.col -= 1;
+                            }
+                        }
+                    }
+                }
+            }
+            Self::sortPanels(d);
+        });
+        self.view.remove(&id);
+        true
+    }
+
+    /// Copy a panel's settings (and, with `withLayers`, its layers) into
+    /// the first empty cell, or a new column or row when the grid is full.
+    pub fn duplicatePanel(&mut self, id: i64, withLayers: bool) -> Option<i64> {
+        let source = self.doc.panel(id)?.clone();
+        let newId = self.allocateId();
+        let layerIds: Vec<i64> = if withLayers { source.layers.iter().map(|_| self.allocateId()).collect() } else { Vec::new() };
+        self.edit(|d| {
+            let cell = match Self::emptyCells(d).first() {
+                Some(&(row, col)) => (row, col),
+                None if d.grid.cols <= d.grid.rows && d.grid.cols < 6 => {
+                    d.grid.cols += 1;
+                    d.grid.colRatios.clear();
+                    (0, d.grid.cols - 1)
+                }
+                None => {
+                    d.grid.rows = (d.grid.rows + 1).min(6);
+                    d.grid.rowRatios.clear();
+                    (d.grid.rows - 1, 0)
+                }
+            };
+            let mut copy = Panel { id: newId, label: None, place: Placement::Cell(CellPlace { row: cell.0, col: cell.1, ..CellPlace::default() }), ..source };
+            copy.legend.at = None;
+            if withLayers {
+                for (l, lid) in copy.layers.iter_mut().zip(layerIds) {
+                    *l.idMut() = lid;
+                }
+                copy.legend.order.clear();
+            } else {
+                copy.layers.clear();
+            }
+            d.panels.push(copy);
+            Self::sortPanels(d);
+        });
+        Some(newId)
+    }
+
+    /// Move a layer into another panel, at `index` in its stack (the front
+    /// when None). One undo step.
+    pub fn moveLayerToPanel(&mut self, id: i64, panel: i64, index: Option<usize>) -> bool {
+        let Some((from, li)) = self.doc.locate(id) else { return false };
+        let Some(to) = self.doc.panels.iter().position(|p| p.id == panel) else { return false };
+        if from == to {
+            return index.is_some_and(|i| self.moveLayer(id, LayerMove::To(i)));
+        }
+        self.edit(|d| {
+            let layer = d.panels[from].layers.remove(li);
+            let target = &mut d.panels[to].layers;
+            let at = index.unwrap_or(target.len()).min(target.len());
+            target.insert(at, layer);
+        });
+        true
+    }
+
     pub fn image(&self, id: i64) -> Option<&ImageAsset> {
         self.images.get(&id)
     }
@@ -710,11 +996,11 @@ impl Session {
         if !self.hasData() {
             return None;
         }
-        let slot = self.doc.activePanel().metrics().count() * METRIC_KEYS.len();
+        let slot = self.doc.panelOrFirst(self.active).metrics().count() * METRIC_KEYS.len();
         let id = self.allocateId();
         let cfg = |i: usize| MetricConfig { add: false, settings: MetricSettings::forSlot(slot + i) };
         let entry = MetricLayer { id, metrics: Metrics { RMSD: cfg(0), MAE: cfg(1), MSE: cfg(2) }, ..MetricLayer::default() };
-        self.edit(|d| d.activePanelMut().layers.push(Layer::Metric(entry)));
+        self.editActive(|p| p.layers.push(Layer::Metric(entry)));
         Some(id)
     }
 
@@ -732,7 +1018,7 @@ impl Session {
             return None;
         }
         let id = self.allocateId();
-        self.edit(|d| d.activePanelMut().layers.push(Layer::Fit(FitLayer { id, ..FitLayer::default() })));
+        self.editActive(|p| p.layers.push(Layer::Fit(FitLayer { id, ..FitLayer::default() })));
         Some(id)
     }
 
@@ -1155,9 +1441,16 @@ impl Session {
                 None => PanelPlace::Cell { row: 0, col: 0, rowSpan: 1, colSpan: 1 },
             },
         };
+        // Hints only make sense with several panels; a lone empty panel
+        // shows the whole-figure placeholder instead.
+        let emptyHint = (self.doc.panels.len() > 1 && series.is_empty()).then(|| "Add a series to this panel".to_owned());
+        let style = &self.doc.panelLabels;
+        let label = self.doc.panelLabel(p.id).map(|text| PanelLabel { text, size: style.size.clamp(4.0, 72.0), bold: style.bold, inside: style.inside });
         let spec = PanelSpec {
             id: p.id,
             place,
+            label,
+            emptyHint,
             title,
             xLabel,
             yLabel,
@@ -1248,6 +1541,22 @@ impl Session {
         export::exportFigure(&spec, &self.fonts, format, dpi.clamp(10.0, 2400.0))
     }
 
+    /// One panel alone, filling the page, without its label.
+    pub fn exportPanel(&self, panel: i64, widthPx: f64, heightPx: f64, transparent: bool, format: ExportFormat, dpi: f64) -> Result<Vec<u8>, String> {
+        let k = figure::SCREEN_PX_PER_PT;
+        let (mut spec, _) = self.figureSpec(widthPx.max(50.0) / k, heightPx.max(50.0) / k, transparent);
+        if spec.placeholder.is_some() {
+            return Err("Nothing to export yet — plot some data first.".into());
+        }
+        let mut one = spec.panels.into_iter().find(|p| p.id == panel).ok_or("That panel no longer exists")?;
+        one.place = PanelPlace::Cell { row: 0, col: 0, rowSpan: 1, colSpan: 1 };
+        one.label = None;
+        one.emptyHint = None;
+        spec.panels = vec![one];
+        spec.grid = GridSpec::default();
+        export::exportFigure(&spec, &self.fonts, format, dpi.clamp(10.0, 2400.0))
+    }
+
     pub fn rasterFigure(&self, widthPx: f64, heightPx: f64, dpi: f64) -> Result<export::Raster, String> {
         let k = figure::SCREEN_PX_PER_PT;
         let (spec, _) = self.figureSpec(widthPx.max(50.0) / k, heightPx.max(50.0) / k, false);
@@ -1292,6 +1601,7 @@ impl Session {
             canUndo: self.canUndo(),
             canRedo: self.canRedo(),
             swatches: self.swatches(),
+            activePanel: self.activePanel(),
             fits: self
                 .doc
                 .layers()
@@ -1352,9 +1662,10 @@ impl Session {
 
     /// Apply template settings to the page and the active panel.
     pub(crate) fn applySettings(&mut self, page: Page, axes: AxesSettings, legend: Legend) {
+        let active = self.active;
         self.edit(|d| {
             d.page = page;
-            let p = d.activePanelMut();
+            let p = d.panelOrFirstMut(active);
             p.axes = axes;
             // A template carries the legend's look, not where it was dragged
             // or which series it lists first.

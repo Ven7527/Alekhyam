@@ -1,12 +1,12 @@
 // @ts-check
-// The figure itself: labels, axes, type, legend, layout and size.
+// The figure itself: the page, the layout grid, the base font, and how
+// panels are labelled. Each panel's own settings are in panel.js.
 
 import { h } from "../dom.js";
-import { app, edit, updateSettings, requestRender, activePanel, figureSettings } from "../store.js";
-import { section, prop, note, textInput, numberInput, slider, segmented, toggle, selectInput, columnPicker, button } from "../controls.js";
+import { app, edit, call, updateSettings, requestRender, figureSettings } from "../store.js";
+import { section, prop, note, numberInput, segmented, toggle, columnPicker, slider } from "../controls.js";
 import { binder, setter } from "./common.js";
 
-const LEGEND_POSITIONS = ["best", "upper right", "upper left", "lower left", "lower right", "center", "upper center", "lower center"];
 export const SIZES = [
   ["Journal, single column", 3.5, 2.6],
   ["Journal, double column", 7.2, 4.5],
@@ -14,13 +14,12 @@ export const SIZES = [
   ["Square", 4, 4],
 ];
 
+const LABEL_STYLES = [{ value: "(a)", label: "(a)" }, { value: "a)", label: "a)" }, { value: "a", label: "a" }, { value: "A", label: "A" }, { value: "(A)", label: "(A)" }];
+
 export function figurePanel() {
   const b = binder();
   const ui = (key, make) => b.bind(make(setter(key)), (u) => u[key]);
-  const text = (key, placeholder) => ui(key, (set) => textInput({ placeholder, onCommit: set }));
-  const range = (minKey, maxKey) => h("div", { class: "pair" }, text(minKey, "auto"), text(maxKey, "auto"));
-  const size = (key, min, max) => ui(key, (set) => slider({ min, max, value: min, onCommit: set }));
-  const scale = (key) => ui(key, (set) => segmented([{ value: false, label: "Linear" }, { value: true, label: "Log" }], false, set));
+  const docEdit = (fn) => edit(fn, { force: true });
 
   // Font list from the system; a missing family from another machine stays listed.
   const fontHost = h("div", {});
@@ -33,89 +32,86 @@ export function figurePanel() {
     fontHost.replaceChildren(picker.el);
   });
 
-  const legendPos = selectInput(LEGEND_POSITIONS.map((p) => ({ value: p, label: p === "best" ? "Automatic (clear of data)" : p[0].toUpperCase() + p.slice(1) })), "best", (v) => edit((d) => {
-    activePanel(d).legend.position = v;
-    activePanel(d).legend.at = null;
-  }));
-  const customLegend = h("div", { class: "row" }, note("Placed by hand on the figure."), button("Reset", () => edit((d) => void (activePanel(d).legend.at = null)), { cls: "small" }));
-  b.on((u, v) => {
-    legendPos.set(u.legendPos);
-    customLegend.classList.toggle("hidden", !activePanel(v.doc).legend.at);
-  });
-
-  // Aspect: automatic, equal units, or a fixed box ratio.
-  const aspect = segmented([{ value: "auto", label: "Auto" }, { value: "equal", label: "Equal" }, { value: "box", label: "Box" }], "auto", (v) => edit((d) => {
-    activePanel(d).axes.equalAspect = v === "equal";
-    activePanel(d).axes.boxAspect = v === "box";
-  }));
-  const boxRow = prop("Width : height", h("div", { class: "pair" }, ui("boxAspectW", (set) => numberInput({ min: 0.1, max: 20, step: 0.1, decimals: 2, onCommit: set })), ui("boxAspectH", (set) => numberInput({ min: 0.1, max: 20, step: 0.1, decimals: 2, onCommit: set }))));
-  b.on((u) => {
-    aspect.set(u.boxAspect ? "box" : u.equalAspect ? "equal" : "auto");
-    boxRow.classList.toggle("hidden", !u.boxAspect);
-  });
-
-  // Figure size: fill the window, or a fixed size in inches.
-  const sizeMode = segmented([{ value: "fit", label: "Fit window" }, { value: "fixed", label: "Fixed" }], "fit", (v) => edit((d) => {
+  // Page size: fill the window, or a fixed size in inches.
+  const sizeMode = segmented([{ value: "fit", label: "Fit window" }, { value: "fixed", label: "Fixed" }], "fit", (v) => docEdit((d) => {
     if (v === "fit") d.page.width = d.page.height = 0;
     else if (!d.page.width) [d.page.width, d.page.height] = [6.4, 4.8];
-  }, { force: true }));
+  }));
   const dims = prop("Size (in)", h("div", { class: "pair figureSize" },
     ui("figureWidth", (set) => numberInput({ min: 1, max: 40, step: 0.1, decimals: 2, unit: "w", onCommit: set })),
     ui("figureHeight", (set) => numberInput({ min: 1, max: 40, step: 0.1, decimals: 2, unit: "h", onCommit: set }))));
-  const presets = h("div", { class: "chips" }, SIZES.map(([label, w, hh]) => h("button", { class: "chip", "data-tip": `${w} × ${hh} in`, onclick: () => edit((d) => {
+  const presets = h("div", { class: "chips" }, SIZES.map(([label, w, hh]) => h("button", { class: "chip", "data-tip": `${w} × ${hh} in`, onclick: () => docEdit((d) => {
     d.page.width = w;
     d.page.height = hh;
-  }, { force: true }) }, label)));
+  }) }, label)));
   b.on((u) => {
     const fixed = u.figureWidth > 0;
     sizeMode.set(fixed ? "fixed" : "fit");
     dims.classList.toggle("hidden", !fixed);
   });
-
   const transparent = toggle("Transparent background", false, async (v) => {
     await updateSettings({ exportTransparent: v });
     requestRender(true);
   });
   b.on(() => transparent.set(app.settings.exportTransparent));
 
+  // Layout: rows and columns go through the engine, which adds or removes
+  // panels; gaps are plain edits.
+  const grid = () => app.view.doc.grid;
+  const rows = numberInput({ min: 1, max: 6, step: 1, decimals: 0, onCommit: (v) => call("setLayout", { rows: v, cols: grid().cols, rowRatios: [], colRatios: grid().colRatios }) });
+  const cols = numberInput({ min: 1, max: 6, step: 1, decimals: 0, onCommit: (v) => call("setLayout", { rows: grid().rows, cols: v, rowRatios: grid().rowRatios, colRatios: [] }) });
+  const gap = (key) => numberInput({ min: 0, max: 72, step: 1, decimals: 0, unit: "pt", onCommit: (v) => docEdit((d) => void (d.grid[key] = v)) });
+  const hGap = gap("hGap");
+  const wGap = gap("wGap");
+  const ratios = h("div", { class: "note" });
+  b.on((_u, view) => {
+    const g = view.doc.grid;
+    rows.set(g.rows);
+    cols.set(g.cols);
+    hGap.set(g.hGap);
+    wGap.set(g.wGap);
+    const fmt = (r, n) => (r.length === n ? r.map((x) => Number(x.toPrecision(3))).join(" : ") : "equal");
+    ratios.textContent = `Row heights ${fmt(g.rowRatios, g.rows)}, column widths ${fmt(g.colRatios, g.cols)}.`;
+  });
+
+  // Panel labels, for figures with several panels.
+  const labels = () => app.view.doc.panelLabels;
+  const setLabels = (key) => (v) => docEdit((d) => void (d.panelLabels[key] = v));
+  const showLabels = toggle("", true, setLabels("show"));
+  const labelStyle = segmented(LABEL_STYLES, "(a)", setLabels("style"));
+  const labelBold = toggle("Bold", true, setLabels("bold"));
+  const labelSize = slider({ min: 6, max: 32, value: 12, onCommit: setLabels("size") });
+  const labelPlace = segmented([{ value: false, label: "Above" }, { value: true, label: "Inside" }], false, setLabels("inside"));
+  b.on(() => {
+    const l = labels();
+    showLabels.set(l.show);
+    labelStyle.set(l.style);
+    labelBold.set(l.bold);
+    labelSize.set(l.size);
+    labelPlace.set(l.inside);
+  });
+
   const el = h("div", {},
-    section("Labels", [
-      prop("Title", text("title", "Automatic")),
-      prop("X label", text("xLabel", "Automatic")),
-      prop("Y label", text("yLabel", "Automatic")),
-      note("Type #none to hide one. Math works: m$^2$, $\\mu$s, $x_{max}$."),
-    ]),
-    section("Axes", [
-      prop("X range", range("xMin", "xMax")),
-      prop("Y range", range("yMin", "yMax")),
-      prop("X scale", scale("xLog")),
-      prop("Y scale", scale("yLog")),
-      prop("Reverse", h("div", { class: "row" }, ui("reverseX", (set) => toggle("X", false, set)), ui("reverseY", (set) => toggle("Y", false, set)))),
-      prop("X ticks", size("xTickCount", 2, 30)),
-      prop("Y ticks", size("yTickCount", 2, 30)),
-      prop("Grid", ui("showGrid", (set) => toggle("", false, set))),
-    ]),
-    section("Type", [
-      prop("Font", fontHost),
-      prop("Title", size("titleSize", 6, 48)),
-      prop("Axis labels", size("axisLabelSize", 6, 40)),
-      prop("X tick labels", size("xTickSize", 6, 24)),
-      prop("Y tick labels", size("yTickSize", 6, 24)),
-    ]),
-    section("Legend", [
-      prop("Show", ui("showLegend", (set) => toggle("", true, set))),
-      prop("Frame", ui("legendFrame", (set) => toggle("", true, set))),
-      prop("Position", legendPos.el),
-      customLegend,
-      prop("Text size", size("legendSize", 6, 32)),
-    ]),
-    section("Layout", [
-      prop("Aspect", aspect.el),
-      boxRow,
-      prop("Figure size", sizeMode.el),
+    section("Page", [
+      prop("Size", sizeMode.el),
       dims,
       presets,
       transparent.el,
+    ]),
+    section("Layout", [
+      prop("Grid", h("div", { class: "pair" }, h("div", { class: "row" }, rows.el, h("span", { class: "dim" }, "rows")), h("div", { class: "row" }, cols.el, h("span", { class: "dim" }, "cols")))),
+      prop("Gaps", h("div", { class: "pair" }, hGap.el, wGap.el), { tip: "Between rows, between columns" }),
+      ratios,
+      note("Or pick a layout from the grid button in the top bar."),
+    ]),
+    section("Type", [prop("Font", fontHost)]),
+    section("Panel labels", [
+      prop("Show", showLabels.el),
+      prop("Style", labelStyle.el),
+      prop("Weight", labelBold.el),
+      prop("Size", labelSize.el),
+      prop("Place", labelPlace.el),
+      note("Panels are lettered in reading order when there are two or more."),
     ]),
   );
   return { el, update: (_e, view) => b.update(figureSettings(view.doc), view) };

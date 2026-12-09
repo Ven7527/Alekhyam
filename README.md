@@ -54,7 +54,7 @@ No Node.js is needed: the window is plain HTML, CSS and JavaScript modules in `u
 ## Quick start
 
 1. **Open data…** (or drop files anywhere on the window). A first series is plotted for you.
-2. Everything on the figure is a **layer** in the left column — series, fits, comparisons, lines, bands, text, shapes. Click one, or click it on the figure, and edit it in the **inspector** on the right. Click empty space to edit the figure itself: labels, axes, fonts, legend, size.
+2. Everything on the figure is a **layer** in the left column — series, fits, comparisons, lines, bands, text, shapes. Click one, or click it on the figure, and edit it in the **inspector** on the right. Click empty axes to edit the panel (labels, axes, legend); click the page margin to edit the figure (size, layout, font).
 3. Add more with **Add** above the layers, the **+** next to any column, or right-click the figure.
 4. **Export** (top right) saves PNG, PDF or SVG.
 
@@ -64,7 +64,8 @@ Press **Ctrl+K** to search every command, layer and recent file.
 
 ## The studio
 
-- **Layers & inspector** — one list of everything on the figure, in drawing order (lower rows draw in front); select to edit, drag to restack, eye to hide, lock to pin a shape. Edits apply live and every change is undoable; a slider drag is one undo step.
+- **Layers & inspector** — the figure as a tree: Figure › panels › layers, each panel's layers in drawing order (lower rows draw in front). Select to edit, drag to restack or onto another panel to move it there, eye to hide, lock to pin a shape. The inspector works at three levels — figure, panel, layer — with a breadcrumb; Esc goes one level up. Edits apply live and every change is undoable; a slider drag is one undo step.
+- **Subplots** — the layout button in the top bar picks a grid (up to 4 × 4 by hovering, 6 × 6 in Figure › Layout) or a preset: side by side, stacked, 2 × 2, three stacked, main + residuals, main + inset. Split, inset, duplicate and delete panels from their right-click menu. Axes line up across rows and columns, panels are lettered (a), (b), … in reading order, and new layers go to the panel you last clicked (outlined). Export the whole figure or one panel on its own.
 - **The figure is the canvas** — drag text, reference lines, metric labels, the legend and shapes (with snapping guides); resize and rotate shapes with handles; click a data point to select its series; hover for values; right-click to add things where you clicked.
 - **Tool strip** — select, pan and zoom-to-rectangle tools, view history, reset view, copy to clipboard, and a live coordinate readout.
 - **Data drawer** — the active file as a table, or per-column statistics, right under the figure.

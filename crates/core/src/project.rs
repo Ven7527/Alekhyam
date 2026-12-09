@@ -129,7 +129,7 @@ impl Session {
     /// The page and active panel's settings, as flat template keys.
     pub fn templateJson(&self) -> Value {
         let d = self.doc();
-        let p = d.activePanel();
+        let p = d.panelOrFirst(self.activePanel());
         serde_json::to_value(UiSettings::join(&d.page, &p.axes, &p.legend)).unwrap_or(Value::Null)
     }
 

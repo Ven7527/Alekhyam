@@ -5,7 +5,8 @@
 
 test(async (T) => {
   const commands = await import("/js/commands.js");
-  const title = () => document.querySelector("#inspector .inspHeader .kind")?.textContent;
+  // The header is a breadcrumb (Figure › Axes › Series); its last step names the level.
+  const title = () => [...(document.querySelector("#inspector .inspHeader .kind")?.children || [])].at(-1)?.textContent;
   const expect = { "add.series": "Series", "add.fit": "Curve fit", "add.comparison": "Comparison", "add.hLine": "Reference line", "add.vBand": "Band", "add.text": "Text", "add.shape.star": "Shape" };
 
   for (const [id, heading] of Object.entries(expect)) {
@@ -23,9 +24,12 @@ test(async (T) => {
   const kinds = (await T.layers()).slice(-7).map((l) => l.kind);
   T.equal(kinds, ["series", "fit", "metric", "refLine", "band", "text", "shape"], "new layers stack in front");
 
-  // Figure settings: one goes to the axes, one to the legend, one to the page.
+  // Panel settings: the title goes to the panel's axes; G and L toggle
+  // its grid and legend.
   await T.press(".layerList .figureItem");
   T.equal(title(), "Figure", "the figure inspector");
+  await T.press(".layerList .panelItem");
+  T.equal(title(), "Axes", "the panel inspector, under Figure");
   const input = /** @type {HTMLInputElement} */ (document.querySelector("#inspector .inspBody .section input.input"));
   input.value = "Edited title";
   input.dispatchEvent(new Event("change"));

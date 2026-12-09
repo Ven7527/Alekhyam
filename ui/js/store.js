@@ -10,10 +10,44 @@ import { deepClone } from "./dom.js";
 export const KINDS = ["series", "fit", "metric", "refLine", "band", "text", "shape", "image"];
 
 /**
- * The panel new layers go to and the inspector edits. One panel for now;
- * with several, this becomes the panel the user picked.
+ * The panel new layers go to, pastes land in and pan/zoom acts on: the
+ * one last clicked (outlined on the page when there are several).
  */
-export const activePanel = (doc = app.view.doc) => doc.panels[0];
+export const activePanel = (doc = app.view.doc) => doc.panels.find((p) => p.id === app.activePanelId) || doc.panels[0];
+
+export function setActivePanel(id) {
+  if (app.activePanelId === id) return;
+  app.activePanelId = id;
+  invoke("setActivePanel", { id }).catch(() => {});
+  emit("selection");
+}
+
+/** A panel's name: its label, "Axes" when it is alone, "Inset in …". */
+export function panelName(doc, p) {
+  if (p.label && p.label.trim()) return `Panel ${p.label.trim()}`;
+  if (p.place.type === "inset") {
+    const host = doc.panels.find((h) => h.id === p.place.host);
+    return host ? `Inset in ${panelName(doc, host).replace(/^Panel /, "")}` : "Inset";
+  }
+  const cells = doc.panels.filter((x) => x.place.type === "cell").sort((a, b) => a.place.row - b.place.row || a.place.col - b.place.col);
+  if (cells.length < 2) return "Axes";
+  return `Panel ${panelLetter(doc, cells.indexOf(p))}`;
+}
+
+/** The automatic label of the `index`-th panel, as the engine makes it. */
+export function panelLetter(doc, index) {
+  const style = doc.panelLabels?.style || "(a)";
+  const upper = style.includes("A");
+  let n = index;
+  let letters = "";
+  for (;;) {
+    const c = String.fromCharCode(97 + (n % 26));
+    letters = (upper ? c.toUpperCase() : c) + letters;
+    if (n < 26) break;
+    n = Math.floor(n / 26) - 1;
+  }
+  return /[aA]/.test(style) ? style.replace(upper ? "A" : "a", letters) : `(${letters})`;
+}
 
 /** The active panel's layers of one kind, in drawing order. */
 export const layersOf = (kind, doc = app.view.doc) => activePanel(doc).layers.filter((l) => l.kind === kind);
@@ -30,24 +64,33 @@ export function findLayer(doc, id) {
 /** The panel holding a layer. */
 export const panelOf = (doc, id) => doc.panels.find((p) => p.layers.some((l) => l.id === id)) || null;
 
-// The figure inspector edits page, axes and legend settings as one flat set
-// of keys (the names templates use); these map them to where they live.
+// The inspectors edit settings as flat keys (the names templates use):
+// a panel's axes and legend, and the figure's page. These map the keys to
+// where they live.
 const PAGE_KEYS = { fontFamily: "font", figureWidth: "width", figureHeight: "height" };
 const LEGEND_KEYS = { showLegend: "show", legendPos: "position", legendFrame: "frame", legendSize: "size" };
 
-/** Page, axes and legend settings of the active panel, as flat keys. */
-export function figureSettings(doc = app.view.doc) {
-  const p = activePanel(doc);
+/** A panel's axes and legend settings, as flat keys. */
+export function panelSettings(p) {
   const flat = { ...p.axes };
-  for (const [k, v] of Object.entries(PAGE_KEYS)) flat[k] = doc.page[v];
   for (const [k, v] of Object.entries(LEGEND_KEYS)) flat[k] = p.legend[v];
+  return flat;
+}
+
+export function setPanelSetting(p, key, value) {
+  if (key in LEGEND_KEYS) p.legend[LEGEND_KEYS[key]] = value;
+  else p.axes[key] = value;
+}
+
+/** The page settings, as flat keys. */
+export function figureSettings(doc = app.view.doc) {
+  const flat = {};
+  for (const [k, v] of Object.entries(PAGE_KEYS)) flat[k] = doc.page[v];
   return flat;
 }
 
 export function setFigureSetting(doc, key, value) {
   if (key in PAGE_KEYS) doc.page[PAGE_KEYS[key]] = value;
-  else if (key in LEGEND_KEYS) activePanel(doc).legend[LEGEND_KEYS[key]] = value;
-  else activePanel(doc).axes[key] = value;
 }
 
 export const app = {
@@ -60,8 +103,11 @@ export const app = {
   /** @type {string[]} */
   palettes: [],
   version: "",
-  /** What the inspector edits; null means the figure itself. */
+  /** What the inspector edits: a layer, a panel ({kind: "panel"}), or
+   * null for the figure itself. */
   selection: /** @type {{kind: string, id: number} | null} */ (null),
+  /** See activePanel(). */
+  activePanelId: /** @type {number|null} */ (null),
   /** File shown in the data drawer. */
   activeFile: /** @type {string|null} */ (null),
   /** Canvas tool: select | pan | zoom. */
@@ -99,15 +145,34 @@ export function requestRender(force = false) {
 export function selected(view = app.view) {
   const s = app.selection;
   if (!s || !view) return null;
+  if (s.kind === "panel") return view.doc.panels.find((p) => p.id === s.id) || null;
   const l = findLayer(view.doc, s.id);
   return l && l.kind === s.kind ? l : null;
 }
 
+/** Select a layer, a panel, or (kind null) the figure. Selecting something
+ * in a panel makes that panel active. */
 export function select(kind, id) {
   const next = kind ? { kind, id } : null;
+  if (app.view && next) {
+    const panel = kind === "panel" ? id : panelOf(app.view.doc, id)?.id;
+    if (panel != null && panel !== app.activePanelId) {
+      app.activePanelId = panel;
+      invoke("setActivePanel", { id: panel }).catch(() => {});
+    }
+  }
   if (JSON.stringify(next) === JSON.stringify(app.selection)) return;
   app.selection = next;
   emit("selection");
+}
+
+/** One level up: layer → its panel → the figure. */
+export function selectParent() {
+  const s = app.selection;
+  if (!s) return;
+  if (s.kind === "panel") return select(null);
+  const p = panelOf(app.view.doc, s.id);
+  select(p ? "panel" : null, p?.id);
 }
 
 export function setTool(tool) {
@@ -117,6 +182,8 @@ export function setTool(tool) {
 
 export function setView(view, { render = true, force = false } = {}) {
   app.view = view;
+  // A deleted (or never chosen) active panel falls back to the engine's.
+  if (!view.doc.panels.some((p) => p.id === app.activePanelId)) app.activePanelId = view.activePanel;
   if (app.selection && !selected(view)) {
     app.selection = null;
     emit("selection");
@@ -148,20 +215,24 @@ export function edit(mutate, { undo = true, coalesce = null, force = false } = {
 }
 
 /**
- * Edit the selected layer (no-op if it vanished). With nothing selected,
- * `fn` gets the figure's flat settings and changed keys are written back.
+ * Edit the selected layer (no-op if it vanished). For a panel or the
+ * figure, `fn` gets their flat settings and changed keys are written back.
  */
 export function editSelected(fn, opts = {}) {
   const s = app.selection;
-  if (!s) {
+  if (!s || s.kind === "panel") {
+    // Settings: edit a flat copy and write back the keys that changed.
     return edit((d) => {
-      const before = figureSettings(d);
+      const panel = s ? d.panels.find((p) => p.id === s.id) : null;
+      if (s && !panel) return false;
+      const before = panel ? panelSettings(panel) : figureSettings(d);
       const flat = structuredClone(before);
       if (fn(flat, d) === false) return false;
       let changed = false;
       for (const k of Object.keys(flat)) {
         if (JSON.stringify(flat[k]) !== JSON.stringify(before[k])) {
-          setFigureSetting(d, k, flat[k]);
+          if (panel) setPanelSetting(panel, k, flat[k]);
+          else setFigureSetting(d, k, flat[k]);
           changed = true;
         }
       }
