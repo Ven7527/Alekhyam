@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.ven7527.alekhyam</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Alekhyam</name>
+  <summary>Turn data files into publication-quality figures</summary>
+  <developer id="io.github.ven7527">
+    <name>Ven7527</name>
+  </developer>
+  <description>
+    <p>
+      Alekhyam turns CSV, TXT, NumPy and project files into charts ready for a
+      paper or a slide — no code, no notebook. Open a file and a figure appears;
+      everything on it is a layer you can select and edit directly.
+    </p>
+    <ul>
+      <li>Line, scatter and histogram series from any mix of files, with a second Y axis, error bars, rolling averages and colour-by-column</li>
+      <li>Drag text, reference lines, the legend and shapes right on the figure, with snapping guides</li>
+      <li>Fit any model you can write, such as a * exp(-b * x) + c, with uncertainties and R²</li>
+      <li>Compare series with RMSD, MAE and MSE, and stamp the numbers onto the chart</li>
+      <li>New columns from spreadsheet-style formulas, with a live preview</li>
+      <li>Export PNG, vector PDF or editable SVG at a fixed journal size or as shown</li>
+      <li>Self-contained .plot projects, live reload of changed files, and full undo</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.ven7527.alekhyam.desktop</launchable>
+  <url type="homepage">https://github.com/Ven7527/Alekhyam</url>
+  <url type="bugtracker">https://github.com/Ven7527/Alekhyam/issues</url>
+  <url type="vcs-browser">https://github.com/Ven7527/Alekhyam</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Editing a series in the studio</caption>
+      <image>https://raw.githubusercontent.com/Ven7527/Alekhyam/main/packaging/flatpak/screenshots/studio.png</image>
+    </screenshot>
+  </screenshots>
+  <categories>
+    <category>Science</category>
+    <category>DataVisualization</category>
+  </categories>
+  <keywords>
+    <keyword>plot</keyword>
+    <keyword>chart</keyword>
+    <keyword>graph</keyword>
+    <keyword>csv</keyword>
+    <keyword>curve fitting</keyword>
+  </keywords>
+  <provides>
+    <binary>alekhyam</binary>
+    <mediatype>application/x-alekhyam-project</mediatype>
+  </provides>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <branding>
+    <color type="primary" scheme_preference="light">#c9d3ff</color>
+    <color type="primary" scheme_preference="dark">#2a3166</color>
+  </branding>
+  <releases>
+    <release version="0.1.0" date="2026-11-21">
+      <description>
+        <p>A new app from the ground up: a Rust engine and a canvas-first studio interface.</p>
+        <ul>
+          <li>Layers and an inspector replace tabs and dialogs</li>
+          <li>Fixed figure sizes with journal presets</li>
+          <li>Command search with Ctrl+K</li>
+          <li>Projects from earlier versions still open</li>
+        </ul>
+      </description>
+    </release>
+  </releases>
+</component>

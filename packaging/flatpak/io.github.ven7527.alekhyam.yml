@@ -1,0 +1,48 @@
+# Flatpak build of Alekhyam, from source and fully offline (every crate is
+# vendored through cargo-sources.json — regenerate it when Cargo.lock
+# changes). Build and install for the current user with:
+#
+#   flatpak run org.flatpak.Builder --user --install --force-clean \
+#       build-dir packaging/flatpak/io.github.ven7527.alekhyam.yml
+id: io.github.ven7527.alekhyam
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: alekhyam
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Data files are opened by path and watched for live reload, and projects
+  # are saved next to them; portal-only access cannot keep those paths.
+  - --filesystem=home
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/alekhyam/cargo
+    CARGO_NET_OFFLINE: 'true'
+modules:
+  - name: alekhyam
+    buildsystem: simple
+    build-commands:
+      - cargo build --release --locked --offline -p alekhyam --features custom-protocol
+      - install -Dm755 target/release/alekhyam ${FLATPAK_DEST}/bin/alekhyam
+      - install -Dm644 packaging/flatpak/${FLATPAK_ID}.desktop ${FLATPAK_DEST}/share/applications/${FLATPAK_ID}.desktop
+      - install -Dm644 packaging/flatpak/${FLATPAK_ID}.metainfo.xml ${FLATPAK_DEST}/share/metainfo/${FLATPAK_ID}.metainfo.xml
+      - install -Dm644 packaging/flatpak/${FLATPAK_ID}.mime.xml ${FLATPAK_DEST}/share/mime/packages/${FLATPAK_ID}.xml
+      - install -Dm644 ui/assets/alekhyam.svg ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/${FLATPAK_ID}.svg
+      - install -Dm644 src-tauri/icons/128x128.png ${FLATPAK_DEST}/share/icons/hicolor/128x128/apps/${FLATPAK_ID}.png
+      - install -Dm644 src-tauri/icons/128x128@2x.png ${FLATPAK_DEST}/share/icons/hicolor/256x256/apps/${FLATPAK_ID}.png
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - .git
+          - build-dir
+          - .flatpak-builder
+          - packaging/flatpak/screenshots
+      - cargo-sources.json

@@ -1,52 +1,74 @@
 <div align="center">
 
-<img src="alekhyam/resources/alekhyam.svg" width="96" alt="Alekhyam icon"/>
+<img src="ui/assets/alekhyam.svg" width="96" alt="Alekhyam icon"/>
 
-# Alekhyam: A Simple Python Plotter
+# Alekhyam
 
 **Turn a data file into a chart in seconds — no coding required.**
 
-[![Version](https://img.shields.io/badge/version-0.0.1-2196F3.svg)](pyproject.toml)
-[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-2196F3.svg)](https://www.python.org/)
+[![Version](https://img.shields.io/badge/version-0.1.0-2196F3.svg)](Cargo.toml)
+[![Rust](https://img.shields.io/badge/core-Rust-dea584.svg)](https://www.rust-lang.org/)
+[![Tauri 2](https://img.shields.io/badge/UI-Tauri%202-24c8db.svg)](https://tauri.app/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2196F3.svg)](LICENSE)
-[![PySide6](https://img.shields.io/badge/UI-PySide6-41cd52.svg)](https://doc.qt.io/qtforpython/)
 
 </div>
 
-Alekhyam is a desktop app for plotting data from CSV, TXT, NPY, or NPZ files. Open a file, pick which columns go on which axis, and you get a chart — no writing Python, no Jupyter notebook. You can load several files at once, style each line or set of points on its own, add trend lines, check basic statistics, and save the final chart as an image. Works on Linux, Windows, and macOS.
+Alekhyam is a desktop app for plotting data from CSV, TXT, NPY, or NPZ files. Open a file, pick which columns go on which axis, and you get a publication-quality chart — no writing code, no notebook. You can load several files at once, style each line or set of points on its own, fit any model to your data, compare series, and save the final chart as PNG, PDF, or SVG. Works on Linux, Windows, and macOS.
 
 ---
 
 ## Install
 
-```bash
-pip install alekhyam
-```
+Alekhyam ships as a native installer per platform (`.deb` / `.AppImage` on Linux, `.msi` on Windows, `.dmg` on macOS), built with `cargo tauri build` as below. The installer adds Alekhyam to your applications menu and registers `.plot` project files so they open with a double-click.
 
-Then start it from anywhere by typing:
+### Flatpak (Linux)
 
 ```bash
-alekhyam
+./packaging/flatpak/build.sh     # builds from source, installs for you, writes target/flatpak/alekhyam.flatpak
+flatpak run io.github.ven7527.alekhyam
 ```
 
-**Linux** — Alekhyam adds itself to your applications menu automatically the first time you run it.
+The manifest (`packaging/flatpak/`) builds offline on the GNOME 51 runtime; re-run `generateCargoSources.py` (the script does it for you) whenever `Cargo.lock` changes. Share the single-file bundle with `flatpak install alekhyam.flatpak`.
 
-**Windows** — after installing, run this once to add a shortcut to your Start Menu (it also happens automatically the first time you launch Alekhyam):
+### Build from source
+
+You need [Rust](https://rustup.rs/) (stable) and the Tauri CLI:
 
 ```bash
-alekhyam-register
+cargo install tauri-cli --version "^2"
 ```
+
+On Linux, also install the WebKitGTK development packages (Debian/Ubuntu: `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev`; see the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for other systems). Then:
+
+```bash
+cargo tauri dev            # run from source
+cargo tauri build          # build installers into target/release/bundle/
+cargo test --workspace     # run the test suite
+```
+
+No Node.js is needed: the window is plain HTML, CSS and JavaScript modules in `ui/`, served as-is.
 
 ---
 
 ## Quick start
 
-1. **File → Open…** (or just drag a file onto the window) to load your data.
-2. Go to the **Data & Series** tab. Each row here is one line or set of points on the chart. Pick a column for X, a column for Y, choose Line, Scatter, or Histogram, and click **Plot**.
-3. Use the **Axes & Labels** tab to set the title, axis labels, limits, fonts, and legend; use the **Plot Style** tab for the grid, log scales, reference lines, and text annotations.
-4. Go to the **Export** tab to save your chart as a PNG, PDF, or SVG file.
+1. **Open data…** (or drop files anywhere on the window). A first series is plotted for you.
+2. Everything on the figure is a **layer** in the left column — series, fits, comparisons, lines, bands, text, shapes. Click one, or click it on the figure, and edit it in the **inspector** on the right. Click empty space to edit the figure itself: labels, axes, fonts, legend, size.
+3. Add more with **Add** above the layers, the **+** next to any column, or right-click the figure.
+4. **Export** (top right) saves PNG, PDF or SVG.
 
-The tabs are icon-only to keep things tidy — hover over any tab to see its name. The workflow runs left to right: **Data & Series → Axes & Labels → Plot Style → Advanced → Export**.
+Press **Ctrl+K** to search every command, layer and recent file.
+
+---
+
+## The studio
+
+- **Layers & inspector** — one list of everything on the figure; select to edit, drag to reorder, eye to hide, lock to pin a shape. Edits apply live and every change is undoable; a slider drag is one undo step.
+- **The figure is the canvas** — drag text, reference lines, metric labels, the legend and shapes (with snapping guides); resize and rotate shapes with handles; click a data point to select its series; hover for values; right-click to add things where you clicked.
+- **Tool strip** — select, pan and zoom-to-rectangle tools, view history, reset view, copy to clipboard, and a live coordinate readout.
+- **Data drawer** — the active file as a table, or per-column statistics, right under the figure.
+- **Figure size** — fill the window, or set a fixed size in inches (journal single/double column and slide presets); the page scales to fit on screen and exports at its true size.
+- **Command palette** (Ctrl+K), a welcome screen with recent files, toasts instead of a status bar, and dark, light or follow-system themes.
 
 ---
 
@@ -54,111 +76,57 @@ The tabs are icon-only to keep things tidy — hover over any tab to see its nam
 
 ### Loading files
 - Open **several files at once**, in any mix of formats:
-  - **CSV / TXT** — Alekhyam figures out the delimiter on its own (comma, semicolon, tab, etc.) so you don't need to tell it.
-  - **NPY** — a single saved NumPy array. 1D arrays become one column; 2D arrays become one column per array column.
-  - **NPZ** — a NumPy archive holding several named arrays; each array becomes its own column, named after the array.
-- **Drag and drop** files of any supported type straight onto the window.
-- See a **preview** of each file's data (up to 1,000 rows) before you plot anything.
-- **Recent files** menu remembers your last 8 files so you can reopen them in one click.
-- If you load two files with the same name, Alekhyam automatically renames the second one so nothing gets overwritten.
-- **Dates on the X axis** are detected automatically and formatted nicely (rotated labels, sensible spacing).
+  - **CSV / TXT** — the delimiter (comma, semicolon, tab, pipe, or runs of spaces) is detected for you.
+  - **NPY** — a saved NumPy array. 1D arrays become one column; 2D arrays one column per array column; structured arrays use their field names.
+  - **NPZ** — a NumPy archive; each array becomes its own column(s), named after the array.
+- **Drag and drop** files straight onto the window.
+- **Preview** each file's data (up to 1,000 rows) and see per-column **Stats**.
+- **Recent files** remembers your last 8 files.
+- **Dates** in ISO form (`2024-03-01`, `2024-03-01 14:30`) are recognised and plotted on a date axis with rotated labels.
+- **Live reload** — edit a CSV in another program and the chart updates itself.
 
 ### New columns — a spreadsheet-style formula builder
-Click **New column…** to build a new column from a formula, the way you would in Excel. Click a column name to insert it, tap a function or operator button, and watch the **live preview** update as you type. It supports the common math functions:
+**New column…** builds a column from a formula. Click a column to insert it, tap a function or operator, and watch the live preview:
 
 ```text
 sqrt(x**2 + y**2)          # distance from origin
 exp(-time / tau)           # exponential decay
-sin(angle) + cos(angle)    # trig
 pi * radius ** 2           # constants: pi, e
-log(signal) / log(2)       # log, log10, log2, abs, power, floor, ceil, …
+log(signal) / log(2)       # log, log10, log2, abs, floor, ceil, round, …
 ```
 
-The new column appears instantly in every picker — no need to edit or re-save your file.
+Formulas are parsed and evaluated by Alekhyam itself — they can only compute numbers, never run code.
 
-### Series (the lines and points on your chart)
-- Pick **X and Y columns from any loaded file** — you can even mix columns from two different files as long as they have the same number of rows.
-- Choose **Line, Scatter, or Histogram** for each series. There's also an option to plot against a second Y axis on the right side of the chart.
-- **Drag rows up or down** to change the order things are drawn and listed in the legend.
-- **Add all columns** — one click adds a series for every numeric column in your file.
-- **Duplicate** a series to quickly make a similar one.
-- **Show or hide** any series without deleting it.
-- Click the little color square next to a series to change its color instantly.
-- **Filter rows** — only plot the rows that match a simple condition, like `y > 0`.
+### Series
+- Mix columns from different files (same number of rows).
+- **Line, Scatter, Histogram**, on the left or a second, right-hand Y axis.
+- Drag layers to change drawing and legend order; **show only this**, **duplicate**, **a series for every column**, and **palettes** to colour everything at once.
+- Per series: colour, line style and width, markers and outlines, opacity, layer (z-order), **error bars**, **rolling average**, **colour by column** (viridis), histogram bins, and a **row filter** such as `y > 0 and x < 5`.
 
-### Styling each series
-- Color, line style (solid, dashed, dotted), line thickness, and transparency.
-- Choose a marker shape for data points — circle, square, triangle, diamond, plus, cross, star, or none.
-- Turn marker outlines on or off.
-- Set the size of scatter points.
-- **Error bars** — show a margin of error above and below each point, using values from another column.
-- **Rolling average** — smooth out noisy data with a moving average line drawn on top of your series.
-- **Color by column** — for scatter plots, color each point based on the value of a third column (useful for showing an extra dimension of data).
-- **Histogram bins** — control how many bars a histogram is split into.
+### Axes, style and annotations
+- Title and labels (blank for automatic, `#none` to hide), with math: `m$^2$`, `$\mu$s`, `$x_{max}$`.
+- Limits, tick counts and sizes, any installed font, legend position or **drag the legend** anywhere; double-click a legend entry to hide that series.
+- Grid, log scales, reversed axes, equal aspect, or a custom width : height box.
+- **Reference lines** and **fill bands** — drag lines on the plot to move them.
+- **Text annotations** in axes or data coordinates — drag them into place, with snapping to centres and edges.
+- **Shapes & images** — rectangles, rounded rectangles, ellipses, triangles, pentagons, hexagons, stars, or an imported picture. Select to drag, resize with handles (**Ctrl** locks the aspect), rotate with the grip (**Ctrl** snaps to 15°); arrow keys nudge, **Delete** removes, **[ ]** change the stacking order.
 
-*(Curve fitting lives on the **Advanced** tab — see below.)*
-
-### Axes & Labels tab
-- Set your own title and axis labels, or let Alekhyam pick sensible defaults. Type `#none` if you don't want a title or label at all.
-- Manually set the minimum and maximum values for either axis, or leave them blank for automatic.
-- Adjust the size and number of tick labels on each axis.
-- Pick any font installed on your system for the chart text.
-- Control the legend's position, whether it has a border, and whether it's shown at all — or just **drag the legend** to place it anywhere on the plot by hand.
-
-### Plot Style tab
-- Compact **toggle buttons** (hover any of them for the full description) turn the grid on or off, switch either axis to a logarithmic scale, **reverse** either axis, or lock the X and Y axes to the same aspect ratio.
-- Set a custom width-to-height ratio for the plot area.
-- **Reference lines** — draw a horizontal or vertical line at a specific value, styled however you like. **Drag it on the plot** to reposition it by hand.
-- **Fill bands** — shade a region of the chart (like a tolerance range) with a color of your choice.
-- **Text annotations** — add your own text anywhere on the chart, then **drag it into place** directly on the plot (the cursor turns into a hand over anything draggable).
-- **Shapes & images** — drop a **rectangle, rounded rectangle, circle/ellipse, triangle, pentagon, hexagon, or star** — or an **imported image** — onto the chart. New shapes come in as a regular (equal-sided) version. Click one to select it, then **drag to move**, pull the **handles to resize** (hold **Ctrl** to lock its aspect ratio), or grab the top **grip to rotate** (hold **Ctrl** to snap to 15°). Press **Delete** to remove the selected one. Each shape has its own line colour, fill, width, opacity, and rotation angle.
-
-### Advanced tab
-Two power features share this tab: **Curve fit** and **Compare series**.
-
-**Curve fit** — fit **any function** to your data, not just polynomials. Write a model in terms of `x` and any free parameters (any letters), and Alekhyam finds the best-fit parameter values.
-
-1. Add a fit row and pick the **X** and **Y** columns.
-2. Open the **⚙** to type a model, e.g.:
-
-```text
-a * x + b                    # line
-a * x**2 + b * x + c         # parabola
-a * exp(-b * x) + c          # exponential decay
-a * sin(b * x + c)           # sinusoid
-a / (1 + exp(-b * (x - c)))  # logistic / sigmoid
-```
-
-3. Press **Run fit**. You get each parameter's fitted value and ±1σ uncertainty, the **R²**, and the fitted equation.
-4. Tick **Overlay** to draw the fitted curve on the plot (with the equation in the legend). Optionally give it initial guesses to help tricky fits converge.
-
-Your model can also **reference other columns** by name — they're used as fixed data, not fitted. For example `a * x + b - offset` fits `a` and `b` while subtracting the `offset` column at each row (clickable chips for `x` and your columns are right there in the editor). Fitting uses `scipy.optimize.curve_fit`, and the same math functions as the formula builder are available (`sin`, `exp`, `log`, `sqrt`, `pi`, …).
-
-**Compare series** — measure how close any two numeric columns are.
-- Add a row per comparison; each one reports RMSD, MAE, and MSE.
-- Works across files, as long as the two columns have the same number of rows.
-- Click the **⚙ details** on any row to see all three metrics, and tick **On plot** to stamp any of them onto the chart as a label (with full control over position and formatting) — then **drag the label** wherever you want it.
+### Advanced
+- **Curve fit** — fit any model of `x` with free parameters (`a * exp(-b * x) + c`, `a / (1 + exp(-b * (x - c)))`, …). Other columns can appear as fixed data. You get each parameter ± 1σ, R², the fitted equation, and an optional overlay with the equation in the legend. Fitting uses Levenberg–Marquardt with the same uncertainty scaling as SciPy's `curve_fit`.
+- **Compare series** — RMSD, MAE and MSE between any two columns, and stamp any of them onto the chart as a draggable label.
 
 ### Export
-- Save your chart as a **PNG, PDF, or SVG** file.
-- Control the resolution (DPI) for image exports — the default is a print-ready **300 dpi**.
-- Export with a transparent background if you want to drop it into a slide or document.
+- **PNG** (with the DPI recorded in the file; 300 dpi by default), **PDF** (vector, fonts embedded), **SVG** (editable).
+- Transparent background, copy to clipboard, and **export the plotted data** to CSV.
+- Exactly what you see — the screen and every export come from the same renderer, at the figure's size.
 
 ### Everything else
-- **Light & dark theme** — the whole interface follows your system's light or dark mode. The chart itself always stays on a clean white background (the publishing convention), so it looks right the moment you drop it into a paper, slide, or report.
-- **Save / open a project** — save *everything* (your data, series, styles, labels, limits, shapes, fits) to a single **`.plot`** file with **Ctrl+S**, and reopen it later with **Ctrl+Shift+O**. Projects are self-contained — the data is embedded.
-- **Live reload** — Alekhyam watches your loaded files; edit a CSV in Excel or re-run a script and the chart updates itself. Toggle it (or reload manually with **Ctrl+R**) from the View menu.
-- **Interactive chart** — hover a line to read the nearest point, click a legend entry to hide/show that series, and right-click for Copy / Save / Reset / add-a-shape.
-- **Undo / Redo** — up to 20 steps of history for anything you change.
-- **Handy shortcuts** — **Ctrl+1…5** switch tabs, **Delete** / **Ctrl+D** remove or duplicate the selected series or shape, arrow keys nudge a shape, and **?** shows the full shortcuts sheet. Right-click a series for **Solo**; type in an X/Y dropdown to filter columns.
-- **Palettes & stats** — apply a colour palette to all series at once, see per-column min/max/mean/count (**Stats**), and **export the plotted data** back to CSV.
-- **Clear-all buttons** — every list (data files, series, reference lines, fill bands, annotations, shapes, fits, comparisons) has a trash button to wipe it in one click.
-- **Show or hide tabs** you don't use, from the small gear icon in the corner of the tab bar.
-- Alekhyam remembers your window size, panel layout, and export settings between sessions.
-- **Reset view** button — instantly undo any zooming or panning you did on the chart.
-- **Copy to clipboard** — copy the current chart as an image and paste it directly into another app.
-- **Templates** — save your favorite chart settings (fonts, labels, scale, legend, etc.) to a file and reload them later, so you don't have to set everything up again for a new dataset.
-- **Built-in help** — press **F1** or go to **Help → User guide** for an explanation of every feature, right inside the app.
+- **Projects** — save everything (data, series, styles, shapes, images, fits) to one self-contained **`.plot`** file. Projects saved by the earlier Python version open unchanged.
+- **Templates** — save and reload your axis and style settings as JSON.
+- **Undo / redo** — 20 steps covering every change to the chart.
+- **Dark theme by default** (light and follow-system available); the chart itself always stays on white, the publishing convention.
+- **Unsaved-changes** marker; Ctrl+S saves back to the open project.
+- Built-in user guide (**F1**) and shortcuts sheet (**?**).
 
 ---
 
@@ -166,53 +134,31 @@ Your model can also **reference other columns** by name — they're used as fixe
 
 | Action | Shortcut |
 |---|---|
-| Open file(s) | Ctrl+O |
-| Copy chart to clipboard | Ctrl+Shift+C |
-| Undo | Ctrl+Z |
-| Redo | Ctrl+Y |
-| Open the user guide | F1 |
-| Quit | Ctrl+Q |
+| Search commands, layers, files | Ctrl+K |
+| Open data / open project | Ctrl+O / Ctrl+Shift+O |
+| Save / save as | Ctrl+S / Ctrl+Shift+S |
+| Export / copy figure | Ctrl+E / Ctrl+Shift+C |
+| Undo / redo | Ctrl+Z / Ctrl+Y |
+| Delete / duplicate selection | Delete / Ctrl+D |
+| Nudge selected shape or text | Arrow keys (Shift = bigger) |
+| Select / pan / zoom tool, reset view | V / H / Z, 0 |
+| Toggle grid / legend, data table | G / L, Ctrl+J |
+| User guide / all shortcuts | F1 / ? |
 
 ---
 
-## Requirements
+## How it's built
 
-- Python 3.9 or newer
-- PySide6 ≥ 6.5
-- pandas ≥ 2.0
-- numpy ≥ 1.24
-- scipy ≥ 1.10
-- matplotlib ≥ 3.7
-- scienceplots ≥ 2.1
-- qtawesome ≥ 1.3
+| Part | What it does |
+|---|---|
+| `crates/core` | The engine, in Rust: file loading, the formula language, curve fitting, statistics, the `.plot` format, the editing session with undo, and the figure renderer (SVG; PNG via resvg, PDF via svg2pdf). Fully tested without a window. |
+| `src-tauri` | The desktop shell: native dialogs, live reload, clipboard, settings, and the commands the window calls. |
+| `ui` | The window — a canvas-first studio in plain HTML, CSS and JavaScript modules (no build step). It holds no state of its own: it shows what the engine sends and sends edits back. |
 
----
-
-## Troubleshooting
-
-### Windows: `ImportError: DLL load failed while importing QtGui`
-
-This usually happens if you installed Alekhyam into Anaconda's **base**
-environment. Anaconda's base environment often already comes with its own
-copy of Qt (through packages like `pyqt`, or tools like Jupyter and Spyder),
-and that clashes with the Qt version Alekhyam needs.
-
-**Fix** — create a separate, clean environment for Alekhyam instead of using
-the base one:
+To render a project or data file to an image without opening the window:
 
 ```bash
-conda create -n alekhyam python=3.11
-conda activate alekhyam
-pip install alekhyam
-alekhyam
-```
-
-If you'd rather keep using your current environment, remove the conflicting
-Qt packages and reinstall PySide6:
-
-```bash
-conda remove pyqt qt qt-main --force
-pip install --force-reinstall pyside6
+cargo run -p alekhyam-core --example renderProject -- project.plot figure.pdf 300
 ```
 
 ---

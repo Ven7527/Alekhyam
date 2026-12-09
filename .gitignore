@@ -1,24 +1,6 @@
-# Build / packaging
-dist/
-build/
-*.egg-info/
-
-# Python
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
-.Python
-
-# Virtual environments
-.venv/
-venv/
-env/
-
-# Testing
-.pytest_cache/
-.coverage
-htmlcov/
+# Build output
+/target/
+src-tauri/gen/
 
 # IDE
 .vscode/
@@ -31,6 +13,15 @@ htmlcov/
 # Design doc (kept local, not tracked)
 DESIGN.md
 
+# Review prompt (kept local, not tracked)
+REVIEW_PROMPT.md
+
 # OS
 .DS_Store
 Thumbs.db
+
+# Flatpak build state
+build-dir/
+.flatpak-builder/
+repo/
+*.flatpak

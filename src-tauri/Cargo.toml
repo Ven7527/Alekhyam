@@ -1,0 +1,39 @@
+[package]
+name = "alekhyam"
+description = "Turn a data file into a publication-quality chart in seconds"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+default-run = "alekhyam"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+alekhyam-core = { path = "../crates/core" }
+serde.workspace = true
+serde_json.workspace = true
+indexmap = { version = "2", features = ["serde"] }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-window-state = "2"
+notify = "8"
+
+[features]
+# Serve the bundled `ui/` instead of a dev server. The Tauri CLI turns this on
+# for release builds; packagers building with plain cargo (Flatpak) pass it.
+custom-protocol = ["tauri/custom-protocol"]
+# Developer tooling: run a JS driver script in the window and snapshot the
+# web view to PNG (Linux only). Never enabled in release builds.
+dev-driver = ["dep:webkit2gtk", "dep:cairo-rs"]
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+arboard = { version = "3", default-features = false, features = ["image-data"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The clipboard goes through the window's own GTK connection, which works on
+# Wayland and X11 alike, inside a Flatpak sandbox or not.
+gtk = "0.18"
+webkit2gtk = { version = "2.0", optional = true }
+cairo-rs = { version = "0.18", optional = true, features = ["png"] }

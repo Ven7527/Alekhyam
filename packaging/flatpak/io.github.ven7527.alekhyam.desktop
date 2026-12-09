@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Alekhyam
+GenericName=Plotting Studio
+Comment=Turn data files into publication-quality figures
+Exec=alekhyam %F
+Icon=io.github.ven7527.alekhyam
+Terminal=false
+Categories=Science;DataVisualization;
+Keywords=plot;chart;graph;csv;figure;curve fit;data;matplotlib;
+MimeType=application/x-alekhyam-project;text/csv;text/plain;
+StartupNotify=true
+StartupWMClass=alekhyam
