@@ -21,10 +21,13 @@ test(async (T) => {
   T.check(img1.x < img0.x - 0.05 && img1.y < img0.y - 0.02, `the image moved (${img0.x},${img0.y} → ${img1.x},${img1.y})`);
   T.equal((await T.layers())[0].id, img0.id, "and stayed at the back");
 
-  // Empty space deselects.
+  // Empty axes select the panel; the page margin, the figure.
   const empty = T.frac([0.5, 0.92]);
   await T.click(empty);
-  T.equal(T.store.app.selection, null, "a click on empty space selects the figure");
+  T.equal(T.store.app.selection, { kind: "panel", id: T.panel().id }, "a click on empty axes selects the panel");
+  await T.click([T.panel().cell.x0 + 2, T.panel().cell.y0 + 2]);
+  T.equal(T.store.app.selection, null, "a click on the page margin selects the figure");
+  await T.click(empty);
 
   // Right-click there and add a rectangle.
   const before = (await T.layers("shape")).length;
@@ -40,7 +43,7 @@ test(async (T) => {
 
   await T.key("z", { ctrl: true });
   T.equal((await T.layers("shape")).length, before, "undo removes it");
-  T.equal(T.store.app.selection, null, "and the selection with it");
+  T.check(T.store.app.selection?.kind !== "shape", "and the selection with it");
   T.equal(await T.layer(img0.id), img1, "the image is untouched");
   T.check(!document.querySelector(".popover"), "no menu is left open");
   await T.snap("image-end");

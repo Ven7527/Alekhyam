@@ -4,7 +4,7 @@
 import { h, fromHtml } from "../dom.js";
 import { icon } from "../icons.js";
 import { invoke } from "../api.js";
-import { app, updateSettings, toast, requestRender } from "../store.js";
+import { app, updateSettings, toast, requestRender, activePanel, panelName } from "../store.js";
 import { dialog, alertError } from "../overlays.js";
 import { prop, note, numberInput, segmented, toggle, button } from "../controls.js";
 import { figureSize } from "../canvas.js";
@@ -15,6 +15,10 @@ export function openExport() {
   let format = s.exportFormat;
   let dpi = s.exportDpi;
   let transparent = s.exportTransparent;
+  // With several panels, the active one can go out on its own.
+  let onePanel = false;
+  const panel = activePanel();
+  const several = app.view.doc.panels.length > 1;
   const { widthPx, heightPx } = figureSize();
   const inches = [widthPx / 100, heightPx / 100];
   const pixels = h("span", { class: "mono dim" });
@@ -31,8 +35,9 @@ export function openExport() {
     note({ PNG: "Raster image; the resolution is stored in the file for print.", PDF: "Vector, with fonts embedded — best for papers.", SVG: "Vector, editable in Inkscape or Illustrator." }[format] || ""),
     dpiRow,
     prop("Size", h("div", { class: "row" }, h("span", { class: "mono" }, `${inches[0].toFixed(2)} × ${inches[1].toFixed(2)} in`), h("span", { class: "dim" }, fixed ? "fixed" : "as on screen"))),
-    fixed ? null : note("Set a fixed size (e.g. a journal column) under Figure → Layout."),
-    prop("Background", toggle("Transparent", transparent, (v) => (transparent = v)).el));
+    fixed ? null : note("Set a fixed size (e.g. a journal column) under Figure › Page, or from the size button under the figure."),
+    prop("Background", toggle("Transparent", transparent, (v) => (transparent = v)).el),
+    several ? prop("Panels", toggle(`Only ${panelName(app.view.doc, panel)}`, false, (v) => (onePanel = v)).el, { tip: "Export the active panel alone, filling the page" }) : null);
   const formatNote = body.children[1];
   body.addEventListener("click", () => {
     formatNote.textContent = { PNG: "Raster image; the resolution is stored in the file for print.", PDF: "Vector, with fonts embedded — best for papers.", SVG: "Vector, editable in Inkscape or Illustrator." }[format];
@@ -59,7 +64,7 @@ export function openExport() {
       const path = await invoke("pickExportPath", { format, current: s.exportFilename || "figure" });
       if (!path) return false;
       try {
-        const saved = await invoke("exportPlot", { request: { path, format, dpi, transparent, ...figureSize() } });
+        const saved = await invoke("exportPlot", { request: { path, format, dpi, transparent, ...figureSize(), panel: onePanel ? panel.id : null } });
         await updateSettings({ exportFormat: format, exportDpi: dpi, exportTransparent: transparent, exportFilename: path });
         requestRender(true);
         toast(`Exported ${saved.split(/[\\/]/).pop()}`, "ok");

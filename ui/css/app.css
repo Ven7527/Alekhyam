@@ -208,7 +208,11 @@ kbd {
 .layerList { padding: 0 6px 12px; flex: 1; overflow-y: auto; border-top: 1px solid var(--line); }
 .group { margin-top: 10px; }
 .layerList .figureItem { margin-top: 6px; }
-.layerList .stack { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.layerList .panelGroup { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.layerList .stack { margin-left: 14px; }
+.layerList .panelItem .text { font-weight: 550; }
+.layerList .panelItem.active .glyph { color: var(--accent); }
+.item.dropInto { box-shadow: inset 0 0 0 1.5px var(--accent); }
 .layerList .stack .item { cursor: grab; }
 .layerList .stack .item.dragging { cursor: grabbing; }
 .stackHint { padding: 6px 8px; font-size: 11px; color: var(--textFaint); }
@@ -416,7 +420,11 @@ table.grid tr:hover td { background: var(--field); }
 .inspHeader .glyph { width: 28px; height: 28px; border-radius: 7px; background: var(--field); display: grid; place-items: center; color: var(--textDim); }
 .inspHeader .glyph svg { width: 16px; height: 16px; }
 .inspHeader .titles { flex: 1; min-width: 0; }
-.inspHeader .kind { font-size: 11px; color: var(--textFaint); text-transform: uppercase; letter-spacing: 0.06em; }
+.inspHeader .kind { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 11px; color: var(--textFaint); text-transform: uppercase; letter-spacing: 0.06em; white-space: nowrap; overflow: hidden; }
+.inspHeader .kind .crumb { border: none; background: none; padding: 0; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer; }
+.inspHeader .kind .crumb:hover { color: var(--accent); }
+.inspHeader .kind .sep { opacity: 0.6; }
+.row.wrap { flex-wrap: wrap; }
 .inspHeader .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .inspBody { flex: 1; overflow-y: auto; overflow-x: hidden; padding-bottom: 24px; }
 .section { border-bottom: 1px solid var(--line); }
@@ -720,3 +728,10 @@ input[type="range"]::-webkit-slider-thumb {
 /* Labels written with $…$ math, shown the way the figure shows them. */
 .math i { font-style: italic; }
 .math sub, .math sup { font-size: 0.75em; line-height: 0; }
+
+/* ── Layout picker ───────────────────────────────────────────── */
+.layoutPicker { padding: 6px; min-width: 190px; }
+.pickGrid { display: grid; grid-template-columns: repeat(4, 30px); gap: 4px; padding: 4px 8px; }
+.pickCell { width: 30px; height: 22px; border: 1px solid var(--lineStrong); border-radius: 4px; background: var(--field); padding: 0; }
+.pickCell.on { background: var(--accentSoft); border-color: var(--accent); }
+.pickCaption { padding: 2px 8px 6px; color: var(--textDim); font-size: 12px; }

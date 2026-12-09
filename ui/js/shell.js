@@ -5,9 +5,9 @@
 import { h, setChildren, fromHtml, fileName, plainText } from "./dom.js";
 import { icon, layerIcon } from "./icons.js";
 import { app, on, select, entryName } from "./store.js";
-import { menu, closePopovers } from "./overlays.js";
+import { menu, popover, closePopovers } from "./overlays.js";
 import { iconButton } from "./controls.js";
-import { COMMANDS, paletteCommands, menuItems, run, isEnabled } from "./commands.js";
+import { COMMANDS, paletteCommands, menuItems, run, isEnabled, applyLayout, applyPreset, LAYOUT_PRESETS } from "./commands.js";
 
 export function buildTopBar() {
   const brand = h("div", { class: "brand", "data-menu-anchor": "1" }, h("img", { src: "assets/alekhyam.svg", alt: "" }), h("span", { class: "name" }, "Alekhyam"), fromHtml(icon("chevronDown")));
@@ -29,6 +29,8 @@ export function buildTopBar() {
   });
 
   const project = h("div", { class: "project" });
+  const layoutBtn = iconButton("grid", "Layout: panels and grid", () => openLayoutPicker(layoutBtn));
+  layoutBtn.setAttribute("data-menu-anchor", "1");
   const search = h("div", { class: "search", onclick: () => openPalette() }, fromHtml(icon("search")), h("span", {}, "Search commands, layers, files…"), h("kbd", {}, "Ctrl K"));
   const undo = iconButton("undo", "Undo", () => run("edit.undo"), { keys: "Ctrl+Z" });
   const redo = iconButton("redo", "Redo", () => run("edit.redo"), { keys: "Ctrl+Y" });
@@ -39,6 +41,7 @@ export function buildTopBar() {
     undo.disabled = !v.canUndo;
     redo.disabled = !v.canRedo;
     exportBtn.disabled = !v.files.length;
+    layoutBtn.classList.toggle("hidden", !v.files.length);
     if (!v.files.length) return setChildren(project);
     const name = v.projectName || "Untitled";
     setChildren(project, h("span", { class: "sep" }, "/"), h("span", { class: "title", "data-tip": v.dirty ? "Unsaved changes" : "Saved" }, name), v.dirty ? h("span", { class: "dirty" }) : null);
@@ -51,7 +54,43 @@ export function buildTopBar() {
   });
 
   document.addEventListener("open-palette", () => openPalette());
-  return h("header", { id: "topbar" }, brand, project, search, h("div", { class: "topActions" }, undo, redo, exportBtn));
+  return h("header", { id: "topbar" }, brand, project, layoutBtn, search, h("div", { class: "topActions" }, undo, redo, exportBtn));
+}
+
+// ── Layout picker ────────────────────────────────────────────────────
+
+const PICK = 4;
+
+/** Hover over a grid to choose rows × columns (as in a word processor's
+ * table picker), or pick a preset. Larger grids are set in Figure › Layout. */
+function openLayoutPicker(anchor) {
+  const g = app.view.doc.grid;
+  const caption = h("div", { class: "pickCaption" }, `${g.rows} × ${g.cols}`);
+  const cells = [];
+  const paint = (r, c) => {
+    cells.forEach((el) => el.classList.toggle("on", +el.dataset.r <= r && +el.dataset.c <= c));
+    caption.textContent = `${r + 1} × ${c + 1}`;
+  };
+  const grid = h("div", { class: "pickGrid" });
+  for (let r = 0; r < PICK; r++) {
+    for (let c = 0; c < PICK; c++) {
+      const cell = h("button", { class: "pickCell", "data-r": String(r), "data-c": String(c) });
+      cell.addEventListener("pointerenter", () => paint(r, c));
+      cell.addEventListener("click", () => {
+        closePopovers();
+        applyLayout(r + 1, c + 1);
+      });
+      cells.push(cell);
+      grid.append(cell);
+    }
+  }
+  grid.addEventListener("pointerleave", () => paint(g.rows - 1, g.cols - 1));
+  paint(Math.min(g.rows, PICK) - 1, Math.min(g.cols, PICK) - 1);
+  const presets = LAYOUT_PRESETS.map((p) => h("div", { class: "menuItem", onclick: () => {
+    closePopovers();
+    applyPreset(p);
+  } }, fromHtml(icon(p.icon)), p.label));
+  popover(h("div", { class: "layoutPicker" }, h("div", { class: "menuLabel" }, "Grid"), grid, caption, h("div", { class: "menuSep" }), h("div", { class: "menuLabel" }, "Presets"), presets), anchor.getBoundingClientRect());
 }
 
 // ── Command palette ──────────────────────────────────────────────────

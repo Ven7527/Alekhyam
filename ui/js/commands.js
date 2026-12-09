@@ -3,7 +3,7 @@
 // palette, the Add menu and keyboard shortcuts all read from here.
 
 import { invoke } from "./api.js";
-import { app, call, edit, select, selected, setTool, updateSettings, toast, hasData, requestRender, byId, activePanel, layersOf, panelOf, figureSettings, setFigureSetting } from "./store.js";
+import { app, call, edit, select, selectParent, selected, setTool, updateSettings, toast, hasData, requestRender, byId, activePanel, layersOf, panelOf, panelSettings, setPanelSetting } from "./store.js";
 import { alertError, message, confirm } from "./overlays.js";
 import { figureSize, axesAspect, resetView, forgetView } from "./canvas.js";
 import { openExport } from "./dialogs/export.js";
@@ -59,6 +59,7 @@ async function addAndSelect(kind, command, args = {}) {
 function deleteSelection() {
   const s = app.selection;
   if (!s) return;
+  if (s.kind === "panel") return deletePanel(s.id);
   edit((d) => {
     const p = panelOf(d, s.id);
     if (!p) return false;
@@ -97,7 +98,66 @@ export function moveLayer(to, layer = app.selection) {
 
 const isLayer = () => !!app.selection;
 
-const toggleUi = (key) => edit((d) => setFigureSetting(d, key, !figureSettings(d)[key]), { force: true });
+/** Flip a setting of the active panel (grid, legend, log scales). */
+const toggleUi = (key) => edit((d) => {
+  const p = activePanel(d);
+  setPanelSetting(p, key, !panelSettings(p)[key]);
+}, { force: true });
+
+// ── Panels ───────────────────────────────────────────────────────────
+
+const panelCount = () => app.view?.doc.panels.length || 0;
+const layerCount = (p) => p.layers.length;
+
+/** Rows × columns (and ratios), asking first if panels with layers would go. */
+export async function applyLayout(rows, cols, rowRatios = [], colRatios = []) {
+  const doomed = app.view.doc.panels.filter((p) => p.place.type === "cell" && (p.place.row >= rows || p.place.col >= cols) && layerCount(p) > 0);
+  if (doomed.length) {
+    const n = doomed.reduce((s, p) => s + layerCount(p), 0);
+    const ok = await confirm("Remove panels?", `${doomed.length} panel(s) outside a ${rows} × ${cols} grid hold ${n} layer(s), which would be removed. Undo brings them back.`, "Remove", true);
+    if (!ok) return;
+  }
+  await call("setLayout", { rows, cols, rowRatios, colRatios });
+}
+
+/** Layouts one click away. Each is a full grid, or an inset in the active panel. */
+export const LAYOUT_PRESETS = [
+  { label: "Side by side", icon: "splitRight", rows: 1, cols: 2 },
+  { label: "Stacked", icon: "splitBelow", rows: 2, cols: 1 },
+  { label: "2 × 2", icon: "grid", rows: 2, cols: 2 },
+  { label: "Three stacked", icon: "splitBelow", rows: 3, cols: 1 },
+  { label: "Main + residuals", icon: "residuals", rows: 2, cols: 1, rowRatios: [3, 1] },
+  { label: "Main + inset", icon: "inset", inset: true },
+];
+
+export async function applyPreset(preset) {
+  if (preset.inset) return addInset();
+  await applyLayout(preset.rows, preset.cols, preset.rowRatios || [], preset.colRatios || []);
+}
+
+async function split(below) {
+  const id = await call("splitPanel", { id: activePanel().id, below });
+  if (id) select("panel", id);
+  else toast("The grid is at its largest (6 rows or columns)");
+}
+
+async function addInset() {
+  const id = await call("addInset", { host: activePanel().id });
+  if (id) select("panel", id);
+}
+
+async function deletePanel(id = activePanel().id) {
+  const p = app.view.doc.panels.find((x) => x.id === id);
+  if (!p || panelCount() < 2) return;
+  if (layerCount(p) > 0 && !(await confirm("Delete panel?", `It holds ${layerCount(p)} layer(s). Undo brings them back.`, "Delete", true))) return;
+  await call("deletePanel", { id });
+  select(null);
+}
+
+async function duplicatePanel(withLayers = true) {
+  const id = await call("duplicatePanel", { id: activePanel().id, withLayers });
+  if (id) select("panel", id);
+}
 
 /**
  * @typedef {{id: string, title: string, group: string, keys?: string, icon?: string,
@@ -141,7 +201,13 @@ export const COMMANDS = [
   { id: "edit.redo", title: "Redo", group: "Edit", keys: "Ctrl+Y", icon: "redo", enabled: () => app.view?.canRedo, run: () => call("redo") },
   { id: "edit.delete", title: "Delete selection", group: "Edit", keys: "Delete", icon: "trash", enabled: () => !!app.selection, run: deleteSelection },
   { id: "edit.duplicate", title: "Duplicate selection", group: "Edit", keys: "Ctrl+D", icon: "copy", enabled: () => !!app.selection && app.selection.kind !== "metric", run: duplicateSelection },
-  { id: "edit.deselect", title: "Select the figure", group: "Edit", keys: "Escape", icon: "figure", run: () => select(null) },
+  { id: "edit.deselect", title: "Select one level up", group: "Edit", keys: "Escape", icon: "figure", run: () => selectParent() },
+  { id: "panel.splitRight", title: "Split panel right", group: "Panels", icon: "splitRight", enabled: hasData, run: () => split(false) },
+  { id: "panel.splitBelow", title: "Split panel below", group: "Panels", icon: "splitBelow", enabled: hasData, run: () => split(true) },
+  { id: "panel.inset", title: "Add inset", group: "Panels", icon: "inset", enabled: hasData, run: () => addInset() },
+  { id: "panel.duplicate", title: "Duplicate panel", group: "Panels", icon: "copy", enabled: hasData, run: () => duplicatePanel(true) },
+  { id: "panel.duplicateEmpty", title: "Duplicate panel without layers", group: "Panels", icon: "copy", enabled: hasData, run: () => duplicatePanel(false) },
+  { id: "panel.delete", title: "Delete panel", group: "Panels", icon: "trash", enabled: () => panelCount() > 1, run: () => deletePanel() },
   { id: "layer.front", title: "Bring to front", group: "Arrange", keys: "]", icon: "toFront", enabled: isLayer, run: () => moveLayer("front") },
   { id: "layer.forward", title: "Bring forward", group: "Arrange", keys: "Ctrl+]", icon: "forwardOne", enabled: isLayer, run: () => moveLayer("forward") },
   { id: "layer.backward", title: "Send backward", group: "Arrange", keys: "Ctrl+[", icon: "backwardOne", enabled: isLayer, run: () => moveLayer("backward") },

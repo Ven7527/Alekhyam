@@ -80,6 +80,13 @@ const P = {
   markerCross: '<path d="m7 7 10 10M17 7 7 17" stroke-width="2"/>',
   markerStar: '<path d="m12 5.5 1.9 4.2 4.6.4-3.5 3 1.1 4.5-4.1-2.4-4.1 2.4 1.1-4.5-3.5-3 4.6-.4z" fill="currentColor"/>',
   markerPoint: '<circle cx="12" cy="12" r="2" fill="currentColor"/>',
+  // Panels and layouts.
+  grid: '<rect x="3.5" y="3.5" width="17" height="17" rx="2"/><path d="M12 3.5v17M3.5 12h17"/>',
+  panel: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M7 16l3.5-4 3 2.5L17 9"/>',
+  splitRight: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M12 4.5v15M15 12h3M16.5 10.5v3"/>',
+  splitBelow: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 12h17M12 14.5v3M10.5 16h3"/>',
+  inset: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><rect x="12" y="7" width="6" height="5" rx="1" fill="currentColor" fill-opacity="0.25"/>',
+  residuals: '<rect x="3.5" y="3.5" width="17" height="17" rx="2"/><path d="M3.5 15h17"/>',
   // Arrange: left is the back of the stack, right the front.
   toBack: '<path d="M6 5v14"/><path d="m16 7-5 5 5 5"/>',
   backwardOne: '<path d="m14 7-5 5 5 5"/>',

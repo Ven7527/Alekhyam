@@ -1,12 +1,13 @@
 // @ts-check
-// Left column: data files (with their columns) and every layer of the
-// figure as one stack, in drawing order: the top row is drawn first (at
-// the back), as the legend reads. Drag a row to restack; selecting one
-// opens it in the inspector.
+// Left column: data files (with their columns) and the figure as a tree:
+// Figure › panels › layers. Each panel's layers are listed in drawing
+// order: the top row is drawn first (at the back), as the legend reads.
+// Drag a row to restack it, or onto another panel to move it there;
+// selecting anything opens it in the inspector.
 
 import { h, setChildren, mathText } from "./dom.js";
 import { icon, layerIcon } from "./icons.js";
-import { app, on, edit, select, entryName, hasData, activePanel, layersOf, findLayer } from "./store.js";
+import { app, on, edit, call, select, entryName, hasData, layersOf, findLayer, panelName } from "./store.js";
 import { menu } from "./overlays.js";
 import { iconButton, cssColor } from "./controls.js";
 import { menuItems, run, moveLayer } from "./commands.js";
@@ -48,7 +49,7 @@ export function buildSidebar() {
       filesSig = fs;
       setChildren(fileList, v.files.map((f) => fileItem(f)));
     }
-    const ls = JSON.stringify([activePanel(v.doc).layers, v.swatches, v.fits, v.comparisons, app.selection]);
+    const ls = JSON.stringify([v.doc.panels, v.doc.panelLabels, v.swatches, v.fits, v.comparisons, app.selection, app.activePanelId]);
     if (ls !== layersSig) {
       layersSig = ls;
       renderLayers();
@@ -101,15 +102,32 @@ export function buildSidebar() {
     const v = app.view;
     const d = v.doc;
     const figure = h("div", { class: `item figureItem${app.selection ? "" : " selected"}`, onclick: () => select(null) },
-      h("span", { class: "glyph", html: icon("figure") }), h("span", { class: "text" }, "Figure & axes"));
-    const rows = activePanel(d).layers.map((e, i) => layerItem(e.kind, e, i));
-    const blocks = [figure, h("div", { class: "stack" }, rows)];
-    if (hasData() && !layersOf("series", d).length) blocks.push(h("div", { class: "note", style: { padding: "12px 10px" } }, "No series yet — use Add, or the + next to a column."));
-    else if (rows.length > 1) blocks.push(h("div", { class: "stackHint" }, "Lower rows draw in front"));
+      h("span", { class: "glyph", html: icon("figure") }), h("span", { class: "text" }, "Figure"));
+    const several = d.panels.length > 1;
+    const blocks = [figure];
+    let anyLayers = 0;
+    for (const p of d.panels) {
+      const isSel = app.selection?.kind === "panel" && app.selection.id === p.id;
+      const active = several && p.id === app.activePanelId;
+      const header = h("div", { class: `item panelItem${isSel ? " selected" : ""}${active ? " active" : ""}`, "data-panel": String(p.id), "data-tip": active ? "Active panel: new layers go here" : null },
+        h("span", { class: "glyph", html: icon("panel") }), h("span", { class: "text" }, panelName(d, p)),
+        h("span", { class: "meta" }, p.layers.length ? String(p.layers.length) : "empty"));
+      header.addEventListener("click", () => select("panel", p.id));
+      header.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        select("panel", p.id);
+        menu(menuItems(["panel.splitRight", "panel.splitBelow", "panel.inset", null, "panel.duplicate", "panel.duplicateEmpty", "panel.delete"]), { x: ev.clientX, y: ev.clientY });
+      });
+      const rows = p.layers.map((e, i) => layerItem(e.kind, e, i, p.id));
+      anyLayers += rows.length;
+      blocks.push(h("div", { class: "panelGroup" }, header, h("div", { class: "stack", "data-panel": String(p.id) }, rows)));
+    }
+    if (hasData() && !d.panels.some((p) => p.layers.some((l) => l.kind === "series"))) blocks.push(h("div", { class: "note", style: { padding: "12px 10px" } }, "No series yet — use Add, or the + next to a column."));
+    else if (anyLayers > 1) blocks.push(h("div", { class: "stackHint" }, "Lower rows draw in front"));
     setChildren(layerList, blocks);
   }
 
-  function layerItem(kind, e, index) {
+  function layerItem(kind, e, index, panelId) {
     const v = app.view;
     const isSel = app.selection?.kind === kind && app.selection.id === e.id;
     const tools = h("span", { class: "tools" });
@@ -148,37 +166,59 @@ export function buildSidebar() {
       items.push({ separator: true }, { label: "Delete", icon: "trash", keys: "Del", danger: true, onClick: () => run("edit.delete") });
       menu(items, { x: ev.clientX, y: ev.clientY });
     });
-    enableReorder(row, kind, e.id, index);
+    enableReorder(row, e.id, index, panelId);
     return row;
   }
 
   /** Drag a row up or down the stack to change drawing order. */
-  function enableReorder(row, kind, id, index) {
+  /**
+   * Drag a row up or down its panel's stack to restack it, or into another
+   * panel's group (or onto its header) to move it there.
+   */
+  function enableReorder(row, id, index, panelId) {
     row.addEventListener("pointerdown", (e) => {
       if (e.button !== 0 || /** @type {HTMLElement} */ (e.target).closest("button")) return;
       const y0 = e.clientY;
       let dragging = false;
-      let target = index;
-      const siblings = () => [...(row.parentElement?.querySelectorAll(":scope > .item") || [])];
+      /** @type {{panel: number, index: number} | null} */
+      let drop = null;
+      const marks = () => layerList.querySelectorAll(".dropBefore, .dropAfter, .dropInto");
+      const clear = () => marks().forEach((r) => r.classList.remove("dropBefore", "dropAfter", "dropInto"));
       const move = (ev) => {
         if (!dragging && Math.abs(ev.clientY - y0) < 5) return;
         dragging = true;
-        const all = siblings();
-        all.forEach((r) => r.classList.remove("dropBefore", "dropAfter"));
         row.classList.add("dragging");
-        target = all.findIndex((r) => ev.clientY < r.getBoundingClientRect().top + r.getBoundingClientRect().height / 2);
-        if (target < 0) target = all.length;
-        if (target < all.length) all[target].classList.add("dropBefore");
-        else all[all.length - 1]?.classList.add("dropAfter");
+        clear();
+        const over = /** @type {HTMLElement|null} */ (document.elementFromPoint(ev.clientX, ev.clientY))?.closest(".panelItem, .stack > .item");
+        if (over?.classList.contains("panelItem")) {
+          // Onto a panel's header: to the front of that panel.
+          const pid = Number(over.dataset.panel);
+          drop = { panel: pid, index: layerList.querySelectorAll(`.stack[data-panel="${pid}"] > .item`).length };
+          over.classList.add("dropInto");
+          return;
+        }
+        const all = [...layerList.querySelectorAll(".stack > .item")];
+        let i = all.findIndex((r) => ev.clientY < r.getBoundingClientRect().top + r.getBoundingClientRect().height / 2);
+        const at = i < 0 ? all[all.length - 1] : all[i];
+        if (!at) return;
+        const stack = /** @type {HTMLElement} */ (at.parentElement);
+        const inStack = [...stack.children].indexOf(at);
+        drop = { panel: Number(stack.dataset.panel), index: i < 0 ? inStack + 1 : inStack };
+        at.classList.add(i < 0 ? "dropAfter" : "dropBefore");
       };
       const up = () => {
         removeEventListener("pointermove", move);
         removeEventListener("pointerup", up);
         removeEventListener("pointercancel", up);
-        siblings().forEach((r) => r.classList.remove("dropBefore", "dropAfter", "dragging"));
-        if (!dragging) return;
-        const to = target > index ? target - 1 : target;
-        if (to !== index) moveLayer(to, { kind, id });
+        clear();
+        row.classList.remove("dragging");
+        if (!dragging || !drop) return;
+        if (drop.panel === panelId) {
+          const to = drop.index > index ? drop.index - 1 : drop.index;
+          if (to !== index) moveLayer(to, { id });
+        } else {
+          call("moveLayerToPanel", { id, panel: drop.panel, index: drop.index });
+        }
       };
       addEventListener("pointermove", move);
       addEventListener("pointerup", up);

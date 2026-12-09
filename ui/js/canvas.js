@@ -9,7 +9,7 @@
 import { invoke } from "./api.js";
 import { h, clamp, setChildren, isTyping, fromHtml, fileName } from "./dom.js";
 import { icon } from "./icons.js";
-import { app, on, edit, call, select, selected, setTool, setRenderHook, hasData, toast, activePanel, findLayer } from "./store.js";
+import { app, on, edit, call, select, selected, setTool, setRenderHook, hasData, toast, activePanel, findLayer, setActivePanel } from "./store.js";
 import { menu } from "./overlays.js";
 import { iconButton } from "./controls.js";
 import { run, menuItems } from "./commands.js";
@@ -38,7 +38,19 @@ const CURSOR = { n: "ns-resize", s: "ns-resize", e: "ew-resize", w: "ew-resize",
 /** @type {HTMLElement} */ let strip;
 let layout = /** @type {any} */ (null);
 /** The active panel's layout: axes, scales and hit regions. */
-const P = () => layout?.panels[0];
+const P = () => layout?.panels.find((p) => p.id === app.activePanelId) || layout?.panels[0];
+
+/** The panel whose cell is under a page point (insets above their hosts). */
+function panelAt(x, y) {
+  const inside = (r) => x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1;
+  return layout ? [...layout.panels].reverse().find((p) => inside(p.cell)) || null : null;
+}
+
+/** Make the panel under the pointer the active one. */
+function focusPanelAt(x, y) {
+  const p = panelAt(x, y);
+  if (p && p.id !== app.activePanelId) setActivePanel(p.id);
+}
 let scale = 1;
 let pageSize = { w: 800, h: 600 };
 let drag = /** @type {any} */ (null);
@@ -361,6 +373,11 @@ function drawOverlay(extra = []) {
   overlay.setAttribute("width", String(layout.width));
   overlay.setAttribute("height", String(layout.height));
   const k = 1 / scale;
+  // With several panels, outline the one new layers and edits go to.
+  if (layout.panels.length > 1 && P()) {
+    const c = P().cell;
+    overlay.append(svg("rect", { x: c.x0 + 2 * k, y: c.y0 + 2 * k, width: c.x1 - c.x0 - 4 * k, height: c.y1 - c.y0 - 4 * k, rx: 6 * k, fill: "none", stroke: SELECT, "stroke-opacity": 0.55, "stroke-width": 1.25 * k, "stroke-dasharray": `${5 * k} ${4 * k}`, "data-active-panel": P().id }));
+  }
   const hits = drag ? null : selectionHit();
   for (const t of hits || []) {
     overlay.append(svg("polygon", { points: t.poly.map((p) => p.join(",")).join(" "), fill: "rgba(91,124,250,0.06)", stroke: SELECT, "stroke-width": 1.5 * k, "stroke-dasharray": `${4 * k} ${3 * k}` }));
@@ -481,6 +498,9 @@ function onDown(e) {
   stage.focus({ preventScroll: true });
   if (!layout || !hasData()) return;
   const [x, y] = point(e);
+  // A selected shape's handles win, even where they reach past its panel.
+  const onHandle = app.tool === "select" && e.button === 0 && handleAt(x, y);
+  if (!onHandle) focusPanelAt(x, y);
   if (e.button === 2) return contextMenu(e, x, y);
   if (e.button !== 0) return;
   clearHover();
@@ -523,8 +543,10 @@ function onDown(e) {
     stage.style.cursor = "grabbing";
     return capture(e);
   }
-  // A click near a data point selects its series; anywhere else, the figure.
+  // A click near a data point selects its series; on empty axes, the
+  // panel; on the page margin, the figure.
   if (lastHover?.seriesId) select("series", lastHover.seriesId);
+  else if (inAxes(x, y)) select("panel", P().id);
   else select(null);
 }
 
@@ -555,7 +577,7 @@ function onUp(e) {
     queueMicrotask(() => render());
   }
   if (d.kind === "zoom") return finishZoom(d, x, y);
-  if (d.kind === "pan") return d.moved && pushHistory(pendingView);
+  if (d.kind === "pan") return d.moved && pendingView && pushHistory(pendingView);
   drawOverlay();
   if (!d.moved) return;
   if (d.shape) {
@@ -749,18 +771,18 @@ function pan(x, y) {
 
 let viewBusy = false;
 let viewNext = null;
-async function applyView(view) {
-  if (viewBusy) return void (viewNext = view);
+async function applyView(view, panel = P().id) {
+  if (viewBusy) return void (viewNext = { view, panel });
   viewBusy = true;
   try {
-    await invoke("setView", { panel: P().id, view });
+    await invoke("setView", { panel, view });
     await render();
   } finally {
     viewBusy = false;
     if (viewNext) {
       const v = viewNext;
       viewNext = null;
-      applyView(v);
+      applyView(v.view, v.panel);
     }
   }
 }
@@ -795,6 +817,7 @@ function finishZoom(d, x, y) {
 function onWheel(e) {
   if (!layout || !(e.ctrlKey || app.tool === "zoom")) return;
   const [x, y] = point(e);
+  focusPanelAt(x, y);
   if (!inAxes(x, y)) return;
   e.preventDefault();
   const f = e.deltaY > 0 ? 1.15 : 1 / 1.15;
@@ -809,9 +832,10 @@ function onWheel(e) {
   applyView(view);
 }
 
+/** View history: each step remembers which panel it zoomed. */
 function pushHistory(view) {
   history = history.slice(0, historyAt + 1);
-  history.push(view);
+  history.push({ panel: P().id, view });
   historyAt = history.length - 1;
   pendingView = null;
   updateHistoryButtons();
@@ -823,7 +847,7 @@ function stepHistory(step) {
   historyAt = next;
   updateHistoryButtons();
   const v = history[historyAt];
-  if (v) applyView(v);
+  if (v) applyView(v.view, v.panel);
   else invoke("resetView").then(() => render());
 }
 
@@ -905,6 +929,7 @@ function contextMenu(e, x, y) {
     { label: "Export…", icon: "export", keys: "Ctrl+E", disabled: !app.hasPlot, onClick: () => run("export.open") },
     { label: "Reset view", icon: "fit", keys: "0", onClick: () => resetView() },
   );
+  if (panelAt(x, y)) items.push({ separator: true }, { heading: "Panel" }, ...menuItems(["panel.splitRight", "panel.splitBelow", "panel.inset", "panel.duplicate", "panel.delete"]));
   if (inAxes(x, y)) {
     items.push({ separator: true }, { heading: "Add here" },
       { label: "Text", icon: "text", onClick: () => addTextAt(x, y) },

@@ -55,6 +55,17 @@ const PAGES = [
 <p>Pick Y and X from any loaded file (same number of rows), the type (line, scatter, histogram) and the axis (left or right). Style covers colour, line, markers, size, opacity and drawing order. Optional extras: <b>error bars</b> from a ± column, <b>colour by column</b> (viridis), a centred <b>rolling average</b>, and a <b>row filter</b> such as <code>y &gt; 0 and x &lt; 5</code>, checked as you type.</p>
 <h3>The figure</h3>
 <p>With nothing selected the inspector edits the figure: title and labels (blank = automatic, <code>#none</code> hides, <code>$…$</code> for math), axis ranges, log scales, reversed axes, tick counts, grid, fonts and sizes, legend, aspect, and the <b>figure size</b> — fit the window, or a fixed size in inches with journal presets. The size button in the tool strip under the figure switches between them too.</p>`],
+  ["Panels", `
+<h2>Panels (subplots)</h2>
+<p>A figure can hold several panels in a grid. The <b>layout button</b> next to the project name picks the grid: hover over the cells for rows × columns, or choose a preset — side by side, stacked, 2 × 2, three stacked, main + residuals (3 : 1), main + inset. Figure › Layout sets up to 6 × 6 and the gaps.</p>
+<ul>
+<li><b>Click</b> empty axes to select a panel; it becomes the <b>active</b> panel (outlined), where new layers go. Click the page margin for the figure.</li>
+<li>Right-click a panel to <b>split</b> it right or below, add an <b>inset</b>, duplicate or delete it.</li>
+<li>In the Layers list, drag a layer onto another panel to move it there.</li>
+<li>Axes line up across rows and columns. Panels are lettered (a), (b), … in reading order; set the style in Figure › Panel labels, or give one panel its own label.</li>
+<li><kbd>Esc</kbd> goes one level up: layer → panel → figure.</li>
+<li>Export can save just the active panel.</li>
+</ul>`],
   ["On the figure", `
 <h2>Working on the figure</h2>
 <ul>

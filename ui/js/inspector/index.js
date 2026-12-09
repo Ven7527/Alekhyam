@@ -4,16 +4,17 @@
 
 import { h, setChildren, mathText } from "../dom.js";
 import { icon, layerIcon } from "../icons.js";
-import { app, on, selected, entryName, hasData } from "../store.js";
+import { app, on, selected, select, entryName, hasData, panelName, panelOf } from "../store.js";
 import { iconButton } from "../controls.js";
 import { run } from "../commands.js";
 import { figurePanel } from "./figure.js";
+import { panelPanel } from "./panel.js";
 import { seriesPanel } from "./series.js";
 import { fitPanel, comparisonPanel } from "./analysis.js";
 import { refLinePanel, fillPanel, textPanel, shapePanel } from "./elements.js";
 
-const TITLES = { series: "Series", fit: "Curve fit", metric: "Comparison", refLine: "Reference line", band: "Band", text: "Text", shape: "Shape", image: "Image" };
-const PANELS = { series: seriesPanel, fit: fitPanel, metric: comparisonPanel, refLine: refLinePanel, band: fillPanel, text: textPanel, shape: shapePanel, image: shapePanel };
+const TITLES = { panel: "Panel", series: "Series", fit: "Curve fit", metric: "Comparison", refLine: "Reference line", band: "Band", text: "Text", shape: "Shape", image: "Image" };
+const PANELS = { panel: panelPanel, series: seriesPanel, fit: fitPanel, metric: comparisonPanel, refLine: refLinePanel, band: fillPanel, text: textPanel, shape: shapePanel, image: shapePanel };
 
 export function buildInspector() {
   const glyph = h("div", { class: "glyph" });
@@ -39,15 +40,24 @@ export function buildInspector() {
       if (s && entry && panel.structure) key = `${s.kind}:${s.id}:${panel.structure(entry)}`;
       setChildren(body, panel.el);
       body.scrollTop = scroll;
-      setChildren(actions, s
-        ? [s.kind !== "metric" ? iconButton("copy", "Duplicate", () => run("edit.duplicate"), { keys: "Ctrl+D", small: true }) : null,
-            iconButton("trash", "Delete", () => run("edit.delete"), { keys: "Del", small: true })]
-        : []);
+      setChildren(actions, !s
+        ? []
+        : s.kind === "panel"
+          ? [iconButton("copy", "Duplicate panel", () => run("panel.duplicate"), { small: true }),
+              app.view.doc.panels.length > 1 ? iconButton("trash", "Delete panel", () => run("panel.delete"), { small: true }) : null]
+          : [s.kind !== "metric" ? iconButton("copy", "Duplicate", () => run("edit.duplicate"), { keys: "Ctrl+D", small: true }) : null,
+              iconButton("trash", "Delete", () => run("edit.delete"), { keys: "Del", small: true })]);
     }
-    glyph.innerHTML = icon(s && entry ? layerIcon(s.kind, entry) : "figure");
+    const doc = app.view.doc;
+    glyph.innerHTML = icon(!s || !entry ? "figure" : s.kind === "panel" ? "panel" : layerIcon(s.kind, entry));
     glyph.style.color = s?.kind === "series" ? app.view.swatches[entry.id] || "" : "";
-    kind.textContent = s && entry ? TITLES[s.kind] : "Figure";
-    setChildren(name, s && entry ? mathText(entryName(s.kind, entry)) : app.view.projectName || "Axes, labels & layout");
+    // Breadcrumb: Figure › Panel › layer kind; each step up is clickable.
+    const crumbs = [h("button", { class: "crumb", onclick: () => select(null) }, "Figure")];
+    const host = s && entry ? (s.kind === "panel" ? entry : panelOf(doc, entry.id)) : null;
+    if (host) crumbs.push(h("span", { class: "sep" }, "›"), h("button", { class: "crumb", onclick: () => select("panel", host.id) }, panelName(doc, host)));
+    if (s && entry && s.kind !== "panel") crumbs.push(h("span", { class: "sep" }, "›"), h("span", {}, TITLES[s.kind]));
+    setChildren(kind, crumbs);
+    setChildren(name, !s || !entry ? app.view.projectName || "Page, layout & labels" : s.kind === "panel" ? panelName(doc, entry) : mathText(entryName(s.kind, entry)));
     panel.update(entry, app.view);
   };
   on("view", refresh);
